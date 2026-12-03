@@ -61,6 +61,92 @@ public struct TranscribeResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// Custom vocabulary (`words` -> Whisper `initial_prompt`) and post-transcription
+/// word-boundary `replacements` (`wrong -> right`), synced with `GET/PUT /dictionary`.
+public struct WhisperDictionary: Codable, Equatable, Sendable {
+    public var words: [String]
+    public var replacements: [String: String]
+
+    public init(words: [String] = [], replacements: [String: String] = [:]) {
+        self.words = words
+        self.replacements = replacements
+    }
+
+    /// Parses comma- or newline-separated words, trimming whitespace and
+    /// deduplicating case-insensitively while preserving first-seen order.
+    public static func parseWords(_ text: String) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in text.components(separatedBy: CharacterSet(charactersIn: ",\n\r")) {
+            let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !word.isEmpty else { continue }
+            let key = word.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            result.append(word)
+        }
+        return result
+    }
+
+    public static func formatWords(_ words: [String]) -> String {
+        words.joined(separator: "\n")
+    }
+
+    public struct ParsedReplacements: Equatable, Sendable {
+        public let replacements: [String: String]
+        public let invalidLines: [String]
+
+        public init(replacements: [String: String], invalidLines: [String]) {
+            self.replacements = replacements
+            self.invalidLines = invalidLines
+        }
+    }
+
+    /// Parses one replacement per line in the form `wrong -> right`,
+    /// `wrong → right`, `wrong => right`, or `wrong = right`. Blank lines and
+    /// `#` comments are ignored; malformed lines are reported rather than dropped.
+    public static func parseReplacements(_ text: String) -> ParsedReplacements {
+        var map: [String: String] = [:]
+        var canonicalKeyByLower: [String: String] = [:]
+        var invalid: [String] = []
+        let separators = ["->", "→", "=>", "="]
+
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+
+            var split: (String, String)?
+            for sep in separators {
+                if let range = line.range(of: sep) {
+                    let left = line[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                    let right = line[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                    split = (left, right)
+                    break
+                }
+            }
+
+            guard let (left, right) = split, !left.isEmpty, !right.isEmpty else {
+                invalid.append(line)
+                continue
+            }
+            let lower = left.lowercased()
+            if let prior = canonicalKeyByLower[lower] {
+                map.removeValue(forKey: prior)
+            }
+            canonicalKeyByLower[lower] = left
+            map[left] = right
+        }
+
+        return ParsedReplacements(replacements: map, invalidLines: invalid)
+    }
+
+    public static func formatReplacements(_ replacements: [String: String]) -> String {
+        replacements
+            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
+            .map { "\($0.key) -> \($0.value)" }
+            .joined(separator: "\n")
+    }
+}
+
 /// Errors surfaced by the whisper client. Each maps to a user-visible status;
 /// the client never traps, so the menu bar can always show something.
 public enum WhisperError: Error, Equatable, Sendable {

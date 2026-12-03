@@ -37,6 +37,27 @@ public enum WhisperRequestFactory {
         request.httpBody = wavData
         return request
     }
+
+    /// `GET /dictionary`
+    public static func dictionaryGetRequest(baseURL: URL) -> URLRequest {
+        var request = URLRequest(url: baseURL.appendingPathComponent("dictionary"))
+        request.httpMethod = "GET"
+        return request
+    }
+
+    /// `PUT /dictionary` with JSON body `{"words":[...],"replacements":{...}}`.
+    public static func dictionaryPutRequest(
+        baseURL: URL,
+        dictionary: WhisperDictionary
+    ) throws -> URLRequest {
+        var request = URLRequest(url: baseURL.appendingPathComponent("dictionary"))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        request.httpBody = try encoder.encode(dictionary)
+        return request
+    }
 }
 
 /// Async client for the whisper server.
@@ -91,6 +112,30 @@ public final class WhisperClient: Sendable {
         let (data, response) = try await perform(request)
         try ensureOK(response)
         return try decode(HealthResponse.self, from: data)
+    }
+
+    /// `GET /dictionary`
+    public func fetchDictionary() async throws -> WhisperDictionary {
+        let request = WhisperRequestFactory.dictionaryGetRequest(baseURL: baseURL)
+        let (data, response) = try await perform(request)
+        try ensureOK(response)
+        return try decode(WhisperDictionary.self, from: data)
+    }
+
+    /// `PUT /dictionary`
+    public func saveDictionary(_ dictionary: WhisperDictionary) async throws -> WhisperDictionary {
+        let request: URLRequest
+        do {
+            request = try WhisperRequestFactory.dictionaryPutRequest(
+                baseURL: baseURL,
+                dictionary: dictionary
+            )
+        } catch {
+            throw WhisperError.decoding
+        }
+        let (data, response) = try await perform(request)
+        try ensureOK(response)
+        return try decode(WhisperDictionary.self, from: data)
     }
 
     /// How long `waitUntilReady` polls before giving up, and how often it polls.

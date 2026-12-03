@@ -159,6 +159,16 @@ final class DictationController {
         }
     }
 
+    // MARK: - Dictionary
+
+    func fetchDictionary() async throws -> WhisperDictionary {
+        try await client.fetchDictionary()
+    }
+
+    func saveDictionary(_ dictionary: WhisperDictionary) async throws -> WhisperDictionary {
+        try await client.saveDictionary(dictionary)
+    }
+
     // MARK: - Config mutation
 
     func updateConfig(_ mutate: (inout AppConfig) -> Void) {

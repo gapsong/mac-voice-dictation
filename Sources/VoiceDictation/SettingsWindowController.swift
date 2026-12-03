@@ -24,6 +24,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let axRow = PermissionRow(title: "Accessibility")
     private let serverField = NSTextField(string: "")
     private let serverResult = NSTextField(labelWithString: "")
+    private let wordsTextView = SettingsWindowController.makePlainTextView()
+    private let replacementsTextView = SettingsWindowController.makePlainTextView()
+    private let dictionaryResult = NSTextField(labelWithString: "")
     private let languagePopup = NSPopUpButton()
     /// One checkbox per preset, in `HotkeyConfig.presets` order - several
     /// hotkeys can be armed at once, so this is not a single-choice popup.
@@ -83,6 +86,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         content.addArrangedSubview(serverRow())
         content.addArrangedSubview(serverResult)
         content.addArrangedSubview(separator())
+        content.addArrangedSubview(dictionarySection())
+        content.addArrangedSubview(separator())
         content.addArrangedSubview(sectionLabel("Settings"))
         content.addArrangedSubview(labeledRow("Language", languagePopup))
         content.addArrangedSubview(hotkeySection())
@@ -139,6 +144,67 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private func showServerResult(_ text: String) {
         serverResult.stringValue = text
         serverResult.isHidden = text.isEmpty
+    }
+
+    private func showDictionaryResult(_ text: String, isError: Bool = false) {
+        dictionaryResult.stringValue = text
+        dictionaryResult.textColor = isError ? .systemRed : .secondaryLabelColor
+        dictionaryResult.isHidden = text.isEmpty
+    }
+
+    private func dictionarySection() -> NSView {
+        dictionaryResult.font = .systemFont(ofSize: 11)
+        dictionaryResult.textColor = .secondaryLabelColor
+        dictionaryResult.lineBreakMode = .byWordWrapping
+        dictionaryResult.maximumNumberOfLines = 2
+        dictionaryResult.preferredMaxLayoutWidth = Self.contentWidth
+        showDictionaryResult("")
+
+        let save = NSButton(title: "Save Dictionary", target: self, action: #selector(saveDictionary))
+        let reload = NSButton(title: "Reload", target: self, action: #selector(reloadDictionary))
+        let buttons = hStack([save, reload])
+
+        return vStack([
+            sectionLabel("Dictionary"),
+            hint("Words to recognise (one per line or comma-separated, e.g. Supabase):"),
+            scrollableTextBox(wordsTextView, height: 64),
+            hint("Optional exact fixes (one per line: wrong -> right, e.g. Super base -> Supabase):"),
+            scrollableTextBox(replacementsTextView, height: 64),
+            buttons,
+            dictionaryResult,
+        ], spacing: 6)
+    }
+
+    private static func makePlainTextView() -> NSTextView {
+        let view = NSTextView()
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        view.textContainerInset = NSSize(width: 4, height: 4)
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = true
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        return view
+    }
+
+    private func scrollableTextBox(_ textView: NSTextView, height: CGFloat) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.documentView = textView
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .bezelBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            scroll.widthAnchor.constraint(equalToConstant: Self.contentWidth),
+            scroll.heightAnchor.constraint(equalToConstant: height),
+        ])
+        return scroll
     }
 
     private func launchRow() -> NSView {
@@ -215,6 +281,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         syncHotkeyChecks()
 
         launchAtLogin.state = controller.config.launchAtLogin ? .on : .off
+        loadDictionaryFromServer()
     }
 
     /// While the window is open, re-poll the two permission states (they are
@@ -238,6 +305,67 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     @objc private func saveServerURL() {
         actions.setServerURL(serverField.stringValue)
         showServerResult("")
+        loadDictionaryFromServer()
+    }
+
+    @objc private func reloadDictionary() {
+        loadDictionaryFromServer()
+    }
+
+    private func loadDictionaryFromServer() {
+        showDictionaryResult("Loading…")
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let dict = try await self.actions.fetchDictionary()
+                self.wordsTextView.string = WhisperDictionary.formatWords(dict.words)
+                self.replacementsTextView.string = WhisperDictionary.formatReplacements(dict.replacements)
+                self.showDictionaryResult(Self.dictionarySummary(dict, prefix: "Loaded"))
+            } catch let error as WhisperError {
+                self.showDictionaryResult(Self.dictionaryErrorMessage(error), isError: true)
+            } catch {
+                self.showDictionaryResult("Could not load dictionary", isError: true)
+            }
+        }
+    }
+
+    @objc private func saveDictionary() {
+        let words = WhisperDictionary.parseWords(wordsTextView.string)
+        let parsed = WhisperDictionary.parseReplacements(replacementsTextView.string)
+        if !parsed.invalidLines.isEmpty {
+            let first = parsed.invalidLines[0]
+            showDictionaryResult("Invalid replacement line (use wrong -> right): \(first)", isError: true)
+            return
+        }
+
+        let payload = WhisperDictionary(words: words, replacements: parsed.replacements)
+        showDictionaryResult("Saving…")
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let saved = try await self.actions.saveDictionary(payload)
+                self.wordsTextView.string = WhisperDictionary.formatWords(saved.words)
+                self.replacementsTextView.string = WhisperDictionary.formatReplacements(saved.replacements)
+                self.showDictionaryResult(Self.dictionarySummary(saved, prefix: "Saved"))
+            } catch let error as WhisperError {
+                self.showDictionaryResult(Self.dictionaryErrorMessage(error), isError: true)
+            } catch {
+                self.showDictionaryResult("Could not save dictionary", isError: true)
+            }
+        }
+    }
+
+    private static func dictionarySummary(_ dict: WhisperDictionary, prefix: String) -> String {
+        let w = dict.words.count == 1 ? "1 word" : "\(dict.words.count) words"
+        let r = dict.replacements.count == 1 ? "1 replacement" : "\(dict.replacements.count) replacements"
+        return "\(prefix): \(w), \(r)"
+    }
+
+    private static func dictionaryErrorMessage(_ error: WhisperError) -> String {
+        if case .httpStatus(404) = error {
+            return "Server does not support /dictionary yet (update whisper-service)"
+        }
+        return error.userMessage
     }
 
     @objc private func checkServer() {
