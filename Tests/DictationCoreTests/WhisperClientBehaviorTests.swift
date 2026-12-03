@@ -153,4 +153,22 @@ struct WhisperClientBehaviorTests {
         let health = try await client.start()
         #expect(health.state == .ready)
     }
+
+    @Test func dictionaryFetchAndSaveRoundTrip() async throws {
+        let body = Data(#"{"words":["Supabase"],"replacements":{"Super base":"Supabase"}}"#.utf8)
+        let client = makeClient([(200, body), (200, body)])
+
+        let fetched = try await client.fetchDictionary()
+        #expect(fetched == WhisperDictionary(words: ["Supabase"], replacements: ["Super base": "Supabase"]))
+
+        let saved = try await client.saveDictionary(fetched)
+        #expect(saved == fetched)
+    }
+
+    @Test func dictionary404SurfacesHttpStatus() async {
+        let client = makeClient([(404, Data())])
+        await #expect(throws: WhisperError.httpStatus(404)) {
+            _ = try await client.fetchDictionary()
+        }
+    }
 }

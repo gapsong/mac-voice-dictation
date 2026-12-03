@@ -63,6 +63,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         window.target = self
         menu.addItem(window)
 
+        let dictionary = NSMenuItem(title: "Edit Dictionary…", action: #selector(openStatusWindow), keyEquivalent: "")
+        dictionary.target = self
+        menu.addItem(dictionary)
+
         menu.addItem(.separator())
 
         // Server health check + last result.
