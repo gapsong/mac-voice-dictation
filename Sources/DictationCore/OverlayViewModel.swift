@@ -63,6 +63,33 @@ public enum OverlayViewModel {
         }
     }
 
+    /// Keep the newest words visible. Bound work for long dictations and
+    /// cut by grapheme if the last token alone is wider than the whole HUD.
+    public static func previewTail(_ text: String, fits: (String) -> Bool) -> String {
+        let tail = text.suffix(320)
+        if tail.startIndex == text.startIndex, fits(text) { return text }
+
+        // Binary search keeps AppKit measurement cheap even for unbroken text.
+        var low = 0
+        var high = tail.count
+        while low < high {
+            let length = (low + high + 1) / 2
+            if fits("… " + String(tail.suffix(length))) {
+                low = length
+            } else {
+                high = length - 1
+            }
+        }
+        guard low > 0 else { return "" }
+        var visible = tail.suffix(low)
+        if visible.startIndex > tail.startIndex,
+           !tail[tail.index(before: visible.startIndex)].isWhitespace,
+           let space = visible.firstIndex(where: { $0.isWhitespace }), space != visible.indices.last {
+            visible = visible[visible.index(after: space)...]
+        }
+        return "… " + String(visible)
+    }
+
     /// How long the overlay lingers on-screen after the app returns to idle
     /// before it fades out. Long enough to register the final "Inserting…", short
     /// enough not to nag.

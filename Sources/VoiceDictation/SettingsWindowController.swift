@@ -28,6 +28,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let replacementsTextView = SettingsWindowController.makePlainTextView()
     private let dictionaryResult = NSTextField(labelWithString: "")
     private let languagePopup = NSPopUpButton()
+    private let livePreview = NSButton(checkboxWithTitle: "Live preview", target: nil, action: nil)
+    private let previewInterval = NSPopUpButton()
     /// One checkbox per preset, in `HotkeyConfig.presets` order - several
     /// hotkeys can be armed at once, so this is not a single-choice popup.
     private let hotkeyChecks: [NSButton] = HotkeyConfig.presets.map {
@@ -91,7 +93,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         content.addArrangedSubview(sectionLabel("Settings"))
         content.addArrangedSubview(labeledRow("Language", languagePopup))
         content.addArrangedSubview(hotkeySection())
-        content.addArrangedSubview(launchRow())
+        content.addArrangedSubview(optionsRow())
 
         let root = NSView()
         root.addSubview(content)
@@ -207,10 +209,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         return scroll
     }
 
-    private func launchRow() -> NSView {
+    private func optionsRow() -> NSView {
+        livePreview.target = self
+        livePreview.action = #selector(toggleLivePreview)
+        livePreview.toolTip = "Send audio so far to the configured server while recording. Only the final text is pasted."
+        previewInterval.addItems(withTitles: PreviewInterval.allCases.map { "\($0.rawValue) s" })
+        previewInterval.target = self
+        previewInterval.action = #selector(selectPreviewInterval)
+        previewInterval.setAccessibilityLabel("Live preview interval")
         launchAtLogin.target = self
         launchAtLogin.action = #selector(toggleLaunchAtLogin)
-        return launchAtLogin
+        return hStack([livePreview, previewInterval, launchAtLogin])
     }
 
     /// Hotkeys as checkboxes: arming several at once is the point, since fn
@@ -279,7 +288,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         syncHotkeyChecks()
-
+        livePreview.state = controller.config.livePreview ? .on : .off
+        previewInterval.isEnabled = controller.config.livePreview
+        if let index = PreviewInterval.allCases.firstIndex(of: controller.config.previewInterval) {
+            previewInterval.selectItem(at: index)
+        }
         launchAtLogin.state = controller.config.launchAtLogin ? .on : .off
         loadDictionaryFromServer()
     }
@@ -398,6 +411,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         for (index, button) in hotkeyChecks.enumerated() {
             button.state = armed.contains(HotkeyConfig.presets[index]) ? .on : .off
         }
+    }
+
+    @objc private func toggleLivePreview() {
+        actions.setLivePreview(livePreview.state == .on)
+        previewInterval.isEnabled = controller.config.livePreview
+    }
+
+    @objc private func selectPreviewInterval() {
+        let index = previewInterval.indexOfSelectedItem
+        guard PreviewInterval.allCases.indices.contains(index) else { return }
+        actions.setPreviewInterval(PreviewInterval.allCases[index])
     }
 
     @objc private func toggleLaunchAtLogin() {

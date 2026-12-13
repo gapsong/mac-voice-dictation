@@ -95,7 +95,12 @@ public struct HotkeyConfig: Codable, Equatable, Hashable, Sendable {
     public static let presets: [HotkeyConfig] = modifierPresets + functionKeys
 }
 
-/// All persisted, menu-editable settings.
+/// A finite set keeps corrupt settings from creating a tight request loop.
+public enum PreviewInterval: Double, CaseIterable, Sendable {
+    case one = 1, standard = 1.25, oneAndAHalf = 1.5, two = 2, three = 3
+}
+
+/// All persisted settings.
 public struct AppConfig: Codable, Equatable, Sendable {
     public var serverBaseURLString: String
     public var language: WhisperLanguage
@@ -109,17 +114,23 @@ public struct AppConfig: Codable, Equatable, Sendable {
     /// they move hands.
     public var hotkeys: [HotkeyConfig]
     public var launchAtLogin: Bool
+    public var livePreview: Bool
+    public var previewInterval: PreviewInterval
 
     public init(
         serverBaseURLString: String,
         language: WhisperLanguage,
         hotkeys: [HotkeyConfig],
-        launchAtLogin: Bool
+        launchAtLogin: Bool,
+        livePreview: Bool = true,
+        previewInterval: PreviewInterval = .standard
     ) {
         self.serverBaseURLString = serverBaseURLString
         self.language = language
         self.hotkeys = AppConfig.normalized(hotkeys)
         self.launchAtLogin = launchAtLogin
+        self.livePreview = livePreview
+        self.previewInterval = previewInterval
     }
 
     /// Default server is the local whisper-service on this Mac
@@ -181,7 +192,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case serverBaseURLString, language, hotkeys, launchAtLogin
+        case serverBaseURLString, language, hotkeys, launchAtLogin, livePreview, previewInterval
         /// Pre-multi-hotkey key. Read-only, so a config written before this
         /// change still loads and keeps the user's chosen key.
         case hotkey
@@ -192,6 +203,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         serverBaseURLString = try container.decode(String.self, forKey: .serverBaseURLString)
         language = try container.decode(WhisperLanguage.self, forKey: .language)
         launchAtLogin = try container.decode(Bool.self, forKey: .launchAtLogin)
+
+        livePreview = try container.decodeIfPresent(Bool.self, forKey: .livePreview) ?? true
+        let seconds = try container.decodeIfPresent(Double.self, forKey: .previewInterval)
+        previewInterval = seconds.flatMap(PreviewInterval.init(rawValue:)) ?? .standard
 
         if let stored = try container.decodeIfPresent([HotkeyConfig].self, forKey: .hotkeys) {
             hotkeys = AppConfig.normalized(stored)
@@ -210,5 +225,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try container.encode(language, forKey: .language)
         try container.encode(hotkeys, forKey: .hotkeys)
         try container.encode(launchAtLogin, forKey: .launchAtLogin)
+        try container.encode(livePreview, forKey: .livePreview)
+        try container.encode(previewInterval.rawValue, forKey: .previewInterval)
     }
 }

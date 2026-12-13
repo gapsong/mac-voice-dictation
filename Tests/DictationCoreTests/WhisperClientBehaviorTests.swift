@@ -21,6 +21,10 @@ final class StubURLProtocol: URLProtocol {
         } else {
             (status, body) = Self.responses.last ?? (200, Data())
         }
+        if status == 0 { // Script a transport timeout, not an HTTP response.
+            client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: status,
@@ -48,6 +52,39 @@ struct WhisperClientBehaviorTests {
         config.protocolClasses = [StubURLProtocol.self]
         let session = URLSession(configuration: config)
         return WhisperClient(baseURL: baseURL, session: session)
+    }
+
+    @Test func previewSkipsSleepingServerThenAcceptsReadyWithoutFlag() async {
+        let client = makeClient([
+            (200, Data(#"{"state":"sleeping"}"#.utf8)),
+            (200, Data(#"{"state":"ready"}"#.utf8)),
+            (200, Data(#"{"text":"  Hallo  "}"#.utf8)),
+        ])
+        let cold = await client.preview(samples: [1], language: .de)
+        #expect(cold == nil)
+        #expect(StubURLProtocol.requestCount == 1)
+        let warm = await client.preview(samples: [1], language: .de)
+        #expect(warm == "Hallo")
+        #expect(StubURLProtocol.requestCount == 3)
+    }
+
+    @Test func previewDropsFailuresAndArtifactsWithoutRetryingOrConsumingFinal() async throws {
+        let failures: [(Int, Data)] = [
+            (0, Data()), (500, Data()), (502, Data()), (503, Data()),
+            (200, Data(#"{"text":"   "}"#.utf8)),
+            (200, Data(#"{"text":"Untertitelung des ZDF, 2020"}"#.utf8)),
+        ]
+        for failure in failures {
+            let client = makeClient([
+                (200, Data(#"{"state":"ready"}"#.utf8)), failure,
+                (200, Data(#"{"text":"Final"}"#.utf8)),
+            ])
+            let draft = await client.preview(samples: [1], language: .auto)
+            #expect(draft == nil)
+            #expect(StubURLProtocol.requestCount == 2)
+            let final = try await client.transcribe(wavData: Data(), language: .auto)
+            #expect(final.text == "Final")
+        }
     }
 
     @Test func transcribeSuccess() async throws {

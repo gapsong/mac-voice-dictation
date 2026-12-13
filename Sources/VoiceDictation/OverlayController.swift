@@ -23,6 +23,7 @@ final class OverlayController {
     private let container: NSVisualEffectView
     private let dot: PulsingDot
     private let label: NSTextField
+    private let preview = NSTextField(wrappingLabelWithString: "")
 
     /// Pending fade-out after the app returns to idle (cancelled if a new active
     /// state arrives first).
@@ -76,20 +77,25 @@ final class OverlayController {
         label.translatesAutoresizingMaskIntoConstraints = false
         dot.translatesAutoresizingMaskIntoConstraints = false
 
+        preview.font = .systemFont(ofSize: 16, weight: .medium)
+        preview.textColor = .systemBlue
+        preview.lineBreakMode = .byWordWrapping
+        preview.maximumNumberOfLines = 0
+        preview.isHidden = true
+        container.addSubview(preview)
         container.addSubview(dot)
         container.addSubview(label)
         panel.contentView = container
 
         NSLayoutConstraint.activate([
             dot.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: horizontalPadding),
-            dot.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            dot.centerYAnchor.constraint(equalTo: label.centerYAnchor),
             dot.widthAnchor.constraint(equalToConstant: dotSize),
             dot.heightAnchor.constraint(equalToConstant: dotSize),
 
             label.leadingAnchor.constraint(equalTo: dot.trailingAnchor, constant: dotGap),
             label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -horizontalPadding),
             label.topAnchor.constraint(equalTo: container.topAnchor, constant: verticalPadding),
-            label.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -verticalPadding),
         ])
     }
 
@@ -116,6 +122,28 @@ final class OverlayController {
         if let delay = OverlayViewModel.autoHideDelay(for: status) {
             scheduleHide(after: delay)
         }
+    }
+
+    /// Resize in place without re-showing the panel or restarting the pulse.
+    func applyPreview(_ text: String?) {
+        guard let text else {
+            guard !preview.isHidden else { return }
+            preview.stringValue = ""
+            preview.isHidden = true
+            layoutToFit()
+            return
+        }
+        let width = min(460, screenUnderMouse().visibleFrame.width * 0.8)
+        let bounds = NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
+        func measure(_ candidate: String) -> CGFloat {
+            preview.stringValue = candidate
+            return ceil(preview.cell?.cellSize(forBounds: bounds).height ?? 0)
+        }
+        let tail = OverlayViewModel.previewTail(text) { measure($0) <= 88 }
+        let height = measure(tail)
+        preview.isHidden = tail.isEmpty
+        preview.frame = NSRect(x: horizontalPadding, y: verticalPadding, width: width, height: height)
+        layoutToFit()
     }
 
     /// Show a transient informational banner (e.g. the launch greeting) that is
@@ -163,8 +191,10 @@ final class OverlayController {
         container.layoutSubtreeIfNeeded()
         let labelSize = label.intrinsicContentSize
         let dotWidth = dot.isHidden ? 0 : (dotSize + dotGap)
-        let width = horizontalPadding + dotWidth + labelSize.width + horizontalPadding
-        let height = verticalPadding + max(labelSize.height, dotSize) + verticalPadding
+        let previewWidth = preview.isHidden ? 0 : preview.frame.width
+        let previewHeight = preview.isHidden ? 0 : preview.frame.height + 8
+        let width = 2 * horizontalPadding + max(dotWidth + labelSize.width, previewWidth)
+        let height = 2 * verticalPadding + max(labelSize.height, dotSize) + previewHeight
 
         let screen = screenUnderMouse()
         let visible = screen.visibleFrame

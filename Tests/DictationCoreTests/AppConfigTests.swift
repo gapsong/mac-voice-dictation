@@ -10,6 +10,8 @@ import Foundation
         #expect(config.language == .auto)
         #expect(config.hotkeys == [.fnGlobe, .f13])
         #expect(config.launchAtLogin == false)
+        #expect(config.livePreview)
+        #expect(config.previewInterval.rawValue == 1.25)
     }
 
     @Test func defaultArmsFnGlobeAndF13Together() {
@@ -131,6 +133,8 @@ import Foundation
         var config = AppConfig.default
         config.language = .en
         config.launchAtLogin = true
+        config.livePreview = false
+        config.previewInterval = .three
         config.serverBaseURLString = "https://example.test:9443"
         config.hotkeys = [
             HotkeyConfig(trigger: .modifierKey(keyCode: 58), displayName: "Left Option"),
@@ -141,6 +145,24 @@ import Foundation
         // A brand-new store instance reads the persisted value.
         let reloaded = UserDefaultsConfigStore(defaults: defaults, key: "cfg").load()
         #expect(reloaded == config)
+    }
+
+    @Test func configBeforeLivePreviewKeepsUserSettings() throws {
+        let json = #"{"serverBaseURLString":"https://example.test","language":"de","launchAtLogin":true,"hotkeys":[{"trigger":{"regularKey":{"keyCode":105}},"displayName":"F13"}]}"#
+        let loaded = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+        #expect(loaded.livePreview)
+        #expect(loaded.previewInterval == .standard)
+        #expect(loaded.hotkeys == [.f13])
+        #expect(loaded.language == .de)
+        #expect(loaded.launchAtLogin)
+        #expect(loaded.serverBaseURLString == "https://example.test")
+    }
+
+    @Test func invalidPreviewIntervalCannotSpin() throws {
+        let json = #"{"serverBaseURLString":"https://example.test","language":"en","launchAtLogin":false,"livePreview":false,"previewInterval":0}"#
+        let loaded = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+        #expect(loaded.previewInterval == .standard)
+        #expect(!loaded.livePreview)
     }
 
     @Test func legacySingleHotkeyConfigStillLoads() throws {

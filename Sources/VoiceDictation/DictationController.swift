@@ -31,6 +31,9 @@ final class DictationController {
         observer(status)
     }
 
+    /// Drafts are overlay content only, never status changes or paste input.
+    var onPreview: ((String?) -> Void)?
+    private var preview: LivePreviewScheduler?
     private var transcribeTask: Task<Void, Never>?
 
     init(store: ConfigStore) {
@@ -75,11 +78,25 @@ final class DictationController {
         Task.detached {
             _ = try? await client.start()
         }
+        startPreviewIfEnabled()
+    }
+
+    private func startPreviewIfEnabled() {
+        guard config.livePreview, audio.isRecording else { return }
+        let language = config.language
+        preview = LivePreviewScheduler(
+            snapshot: { [audio] in audio.snapshot() },
+            request: { [client] samples in await client.preview(samples: samples, language: language) },
+            display: { [weak self] text in self?.onPreview?(text) }
+        )
+        preview?.start(interval: config.previewInterval)
     }
 
     /// Hotkey released. `committed` is false for an accidental sub-debounce tap.
     func endRecording(committed: Bool) {
-        guard status == .recording else {
+        preview?.stop()
+        preview = nil
+        guard status == .recording, audio.isRecording else {
             // Nothing was recording (e.g. blocked on permission); reset the tap.
             _ = audio.stop()
             return
@@ -175,10 +192,17 @@ final class DictationController {
         var updated = config
         mutate(&updated)
         let urlChanged = updated.serverBaseURLString != config.serverBaseURLString
+        let previewChanged = urlChanged || updated.language != config.language
+            || updated.livePreview != config.livePreview || updated.previewInterval != config.previewInterval
         config = updated
         store.save(updated)
         if urlChanged {
             client = DictationController.makeClient(for: updated)
+        }
+        if previewChanged, audio.isRecording {
+            preview?.stop()
+            preview = nil
+            startPreviewIfEnabled()
         }
     }
 

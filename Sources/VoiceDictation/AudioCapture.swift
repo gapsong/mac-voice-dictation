@@ -60,6 +60,12 @@ final class AudioCapture {
         isRecording = true
     }
 
+    /// Copy on the caller's thread, not via a copy-on-write allocation on
+    /// the next audio tap. WAV encoding and network I/O happen outside the lock.
+    func snapshot() -> [Int16] {
+        lock.withLock { accumulated.withUnsafeBufferPointer { Array($0) } }
+    }
+
     /// Stops capture and returns the recorded utterance as a 16 kHz mono WAV,
     /// or `nil` if nothing usable was captured.
     func stop() -> Data? {
