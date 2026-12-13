@@ -169,6 +169,16 @@ public final class WhisperClient: Sendable {
         return false
     }
 
+    /// Best effort only. Check readiness for each snapshot, then reuse the
+    /// final path's format and silence filter, but never its retry budget.
+    public func preview(samples: [Int16], language: WhisperLanguage) async -> String? {
+        guard !Task.isCancelled, await isReadyNow(), !Task.isCancelled,
+              let wav = try? WavEncoder.encode(samples: samples), !Task.isCancelled,
+              let result = try? await transcribeOnce(wavData: wav, language: language)
+        else { return nil }
+        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// `POST /transcribe`. Retries a bounded number of times on a not-ready
     /// backend (HTTP 500/503) with exponential backoff, since even just after a
     /// "ready" health the very first transcribe can race the model swap-in.

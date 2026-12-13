@@ -4,6 +4,19 @@ import Foundation
 
 @Suite struct OverlayViewModelTests {
 
+    @Test func previewKeepsNewestWordsAndShortDrafts() {
+        let short = OverlayViewModel.previewTail("Guten Morgen") { $0.count <= 12 }
+        #expect(short == "Guten Morgen")
+        let long = OverlayViewModel.previewTail("Einen guten Morgen") { $0.count <= 11 }
+        #expect(long == "… Morgen")
+    }
+
+    @Test func previewCanShortenOneLongWordWithoutSplittingGraphemes() {
+        let text = String(repeating: "a", count: 500) + "👨‍👩‍👧‍👦Ende"
+        let tail = OverlayViewModel.previewTail(text) { $0.count <= 7 }
+        #expect(tail == "… 👨‍👩‍👧‍👦Ende")
+    }
+
     // MARK: - Visibility
 
     @Test func idleIsNotVisible() {

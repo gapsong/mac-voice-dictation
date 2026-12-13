@@ -39,6 +39,14 @@ final class DictationActions {
 
     // MARK: - Config mutations
 
+    func setLivePreview(_ enabled: Bool) {
+        controller.updateConfig { $0.livePreview = enabled }
+    }
+
+    func setPreviewInterval(_ interval: PreviewInterval) {
+        controller.updateConfig { $0.previewInterval = interval }
+    }
+
     func setLanguage(_ language: WhisperLanguage) {
         controller.updateConfig { $0.language = language }
     }

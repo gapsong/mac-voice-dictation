@@ -39,6 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.overlay.apply(status: status)
         }
 
+        controller.onPreview = { [weak self] text in
+            self?.overlay.applyPreview(text)
+        }
+
         settingsWindow = SettingsWindowController(
             controller: controller,
             actions: actions,
