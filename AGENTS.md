@@ -75,12 +75,19 @@ Whisper was trained on subtitled video, so near-silence yields the boilerplate t
 - **Patterns are anchored to the whole normalized utterance.** "Das lief gestern im ZDF" is real speech that merely names a broadcaster and must survive. Never switch to a substring match.
 - **Do not add "Vielen Dank." / "Thank you."** Whisper emits those on silence too, but a user may dictate exactly those words. Dropping real speech is the worse failure, and the filter's whole justification is that its false positives stay visible ("No speech detected") rather than silent.
 
+### Live preview (sharp edges)
+
+- `AppConfig.livePreview` defaults to on; `previewInterval` defaults to 1.25 seconds, including for old configs. Use the status window to change either.
+- `LivePreviewScheduler` is single-flight: skip busy ticks **before** copying audio. Each eligible tick (≥0.8 s) takes a non-consuming snapshot; `WhisperClient.preview` checks `/health` and uses `transcribeOnce` (same silence filter, no retries). Skip failures silently; never change `AppStatus` or touch the clipboard for a draft.
+- On release **or cancel**, stop the ticker, cancel the request and clear the HUD before the final path. The cancelled task itself is the generation token: check cancellation after awaiting, before touching the slot or HUD. Keep final readiness polling and retries independent.
+- Repeated full WAVs cost more on long holds. Cancellation cannot recall audio already sent or guarantee that whisper-service stops inference. Never wait for a draft to finish before starting the final request.
+
 ## Architecture
 
 - `Sources/DictationCore/` - no AppKit, headless-unit-testable: `WavEncoder`, `WhisperClient`/`WhisperRequestFactory`, `WhisperModels`, `AppConfig`/`ConfigStore`, `AppStatus` (the shared state enum - pure Foundation so it lives here, not in the AppKit target), `OverlayViewModel` (maps `AppStatus` → overlay label/accent/pulse and the auto-hide timing policy).
 - `Sources/VoiceDictation/` - AppKit app: `AudioCapture` (AVAudioEngine → 16 kHz mono Int16 via `AVAudioConverter`), `HotkeyMonitor` (CGEventTap; dispatches on `HotkeyTrigger`), `TextInserter` (pasteboard + Cmd+V + restore prior clipboard), `Permissions`, `LaunchAtLogin` (`SMAppService`, macOS 13+), `DictationController` (orchestration), `DictationActions` (the one shared set of settings mutations, used by both the menu and the settings window), `StatusItemController` (menu), `OverlayController` (non-activating floating HUD), `SettingsWindowController` (status/settings window), `AppDelegate`, `main.swift`.
 
-Config (`AppConfig`) persists as one JSON blob in `UserDefaults`: server URL, hotkey, language, launch-at-login.
+Config (`AppConfig`) persists as one JSON blob in `UserDefaults`: server URL, hotkeys, language, live preview and interval, launch-at-login.
 
 ### Status fan-out: one state model, many surfaces
 

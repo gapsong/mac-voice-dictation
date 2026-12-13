@@ -14,6 +14,7 @@ The code is split in two modules, so that everything worth testing can be tested
   - `AppConfig` and `ConfigStore`: the settings, stored as one JSON blob in `UserDefaults`.
   - `AppStatus`: the one shared state enum.
   - `OverlayViewModel`: maps `AppStatus` to the overlay's label, accent and pulse, plus the auto-hide timing.
+  - `LivePreviewScheduler`: single-flight draft requests during a hold.
   - `HotkeyEdgeResolver`: the hold-to-talk state machine over the set of armed hotkeys.
   - `SilenceArtifactFilter`: drops Whisper's subtitle boilerplate on silence.
 - `Sources/VoiceDictation/` is the AppKit app:
@@ -41,6 +42,17 @@ So the panel refuses key and main status, is shown with `orderFrontRegardless()`
 
 The overlay is the main feedback channel because the notch on some MacBooks can hide the menu-bar icon.
 For the same reason, opening the app again while it runs (`applicationShouldHandleReopen`) shows the settings window.
+
+### Live preview
+
+While recording, a separate clock ticks every 1.25 s by default. Busy ticks are skipped, not queued.
+After at least 0.8 s of audio, `AudioCapture.snapshot()` copies the accumulated PCM under the tap lock without draining it.
+`WhisperClient.preview` checks readiness, encodes the snapshot outside the lock and makes one `/transcribe` attempt.
+The same silence filter applies, but failures leave the last good draft alone. Only the HUD receives drafts, never the clipboard or `AppStatus`.
+The HUD measures a wrapped suffix so the latest words stay visible; the audio itself is never truncated.
+
+Release or cancellation clears the draft and cancels both tasks. Each request's cancellation flag identifies a superseded generation even if the server replies late.
+A committed release transcribes the entire recording independently. Full snapshots mean more server work on long holds; cancelling a request may not stop inference already in progress.
 
 ## Hotkeys
 
@@ -109,7 +121,7 @@ So the app does two things:
 - `WhisperClient` treats both 500 and 503 as "not ready" and retries a bounded number of times with exponential backoff.
 
 `HealthResponse.ready` is optional: `{"state":"ready"}` without the flag still counts as ready.
-Errors (502, empty text, timeout, unreachable server) always become a visible status, never a crash.
+Final transcription errors (502, empty text, timeout, unreachable server) become a visible status, never a crash.
 
 ## Stable code signing
 
@@ -144,7 +156,7 @@ The script wraps `swift test`.
 With only the Command Line Tools, newer Swift toolchains do not find the bundled `Testing.framework` by themselves ("no such module 'Testing'"), so the script points them at it.
 The tests use Swift Testing (`import Testing`), because `XCTest` is not part of the Command Line Tools.
 
-They cover the WAV encoder, request shaping, client behavior (502, empty text, retries on 500 and 503, health polling), the overlay view model, the hotkey state machine, the silence filter and config persistence.
+They cover the WAV encoder, request shaping, client behavior (502, empty text, retries on 500 and 503, health polling), the overlay view model, preview gating and cancellation, the hotkey state machine, the silence filter and config persistence.
 A live `/health` smoke test runs against a local whisper-service when one is running, and skips otherwise.
 
 ## Manual end-to-end check
@@ -157,9 +169,11 @@ Before a release, check them by hand on a real Mac:
 3. `curl http://127.0.0.1:9876/health` answers, and "Check Server" shows `sleeping` or `ready`.
 4. Click into a text field, hold fn/Globe, speak, release: the text is pasted.
 5. While you hold the key, the "Recording" overlay shows at the bottom of the screen, then "Transcribing" and "Inserting", then it fades out.
-   The frontmost app must not change when the overlay appears.
+   With Live preview on, speak for several seconds: blue drafts should wrap, keeping the latest words visible. Focus, clipboard and document must stay unchanged until release. Expect one final paste, even if a draft was in flight.
+   Re-arm hotkeys mid-hold: the draft must clear without pasting. Start another hold and check that no stale text reappears.
+   Disable Live preview and confirm the status-only HUD and normal final paste.
 6. Copy something, dictate, then press Cmd+V: your original clipboard is back.
 7. With the app running, open it again (`open /Applications/VoiceDictation.app`): the settings window appears, and no Dock icon stays after you close it.
-8. Change hotkeys, language, server URL and launch at login, quit, start again: the settings are kept.
+8. Change hotkeys, language, server URL, preview settings and launch at login, quit, start again: the settings are kept.
 9. Stop whisper-service (`launchctl bootout gui/$(id -u)/com.gapsong.whisper-service`) and dictate: the app shows "Server unreachable" and does not crash.
    Start the server again with its `scripts/install.sh`.

@@ -62,7 +62,7 @@ This one is small, free, open and local, and built around four rules:
 - **Works in every app.**
   It pastes the text like you would, so it works in any text field: editors, browsers, chat apps, terminals.
 
-The whole app is about 2,700 lines of Swift, split so that the logic is unit-tested without a screen or a microphone.
+The Swift code is split so that the logic is unit-tested without a screen or a microphone.
 
 ## Engineering highlights
 
@@ -89,7 +89,7 @@ The app is small, but a few problems in it are not:
   The recording overlay is a non-activating panel, so it never steals focus from the app you dictate into.
   See [The overlay must never take focus](docs/DESIGN.md#the-overlay-must-never-take-focus).
 - **Small and tested.**
-  About 2,700 lines of native Swift, 78 unit tests, CI on every push, and no dependencies outside Apple's frameworks.
+  Native Swift, headless unit tests, CI on every push to main and pull request, and no dependencies outside Apple's frameworks.
 
 ## How it works
 
@@ -103,9 +103,9 @@ The app is small, but a few problems in it are not:
 1. **Key down.**
    The app starts recording and, at the same moment, sends `POST /start` so the model warms up while you are still speaking.
 2. **Recording.**
-   A small overlay at the bottom of the screen shows a pulsing red dot.
+   A small overlay at the bottom of the screen shows a pulsing red dot and a [live preview](#live-preview) in blue as you speak.
 3. **Key up.**
-   The audio goes to whisper-service as a 16 kHz mono WAV.
+   The draft disappears. The complete recording goes to whisper-service as a 16 kHz mono WAV for the final transcription.
 4. **Filter.**
    On silence, Whisper likes to answer with subtitle boilerplate such as "Untertitelung des ZDF, 2020".
    The app drops those and shows "No speech detected" instead of pasting junk.
@@ -164,6 +164,17 @@ If the menu-bar icon is hidden (for example behind the notch on a MacBook), open
 
 Settings are kept across restarts and updates.
 
+### Live preview
+
+In the status window, **Live preview** is on by default, including after an update.
+Choose how often to refresh it (1, 1.25, 1.5, 2 or 3 seconds; default 1.25).
+Words can change as you speak. Only the final text is pasted, once, on release.
+Short holds, a warming model or a failed preview may leave the overlay showing just “Recording…”.
+
+Each update sends the audio so far to your configured server (local by default), even if you later cancel.
+Only one preview runs at a time, but long holds still increase server and GPU load.
+Choose a longer interval to reduce load. Switch it off to send audio only on release.
+
 ## Hotkeys on external keyboards
 
 **fn on a third-party keyboard does not reach macOS at all.**
@@ -203,8 +214,8 @@ If you would rather keep that, turn fn off in the **Hotkeys** menu and use anoth
 - **Not a cloud service.**
   There is no hosted backend and no account.
   You can point it at another server with the same API, but nothing does that by default.
-- **Not live transcription.**
-  The text appears after you release the key, not word by word while you speak.
+- **Not live editing.**
+  Drafts appear only in the overlay. The app never selects or replaces text in your document while you speak.
 - **Not an AI writing tool.**
   It pastes what you said.
   It does not rewrite, summarize or reformat.
@@ -259,7 +270,7 @@ How the signing works, what the tests cover, and the manual end-to-end checklist
 ## Status
 
 - **Works:** daily use on the author's Macs (Apple Silicon, macOS 27), with Apple and external keyboards, in German and English.
-- **Tested automatically:** the core logic (WAV encoding, the HTTP client and its retries, the hotkey state machine, the silence filter, the overlay model, settings).
+- **Tested automatically:** the core logic (WAV encoding, the HTTP client and its retries, the hotkey state machine, the silence filter, the overlay model, preview scheduling, settings).
   CI builds the app and runs these tests on every push.
 - **Tested by hand only:** the microphone, the global hotkey, the paste and the overlay.
   macOS does not allow these to run headlessly; [docs/DESIGN.md](docs/DESIGN.md#manual-end-to-end-check) has the checklist.
