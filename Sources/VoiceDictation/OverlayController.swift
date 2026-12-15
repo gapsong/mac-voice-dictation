@@ -24,6 +24,9 @@ final class OverlayController {
     private let dot: PulsingDot
     private let label: NSTextField
     private let preview = NSTextField(wrappingLabelWithString: "")
+    private var reveal = PreviewReveal()
+    private var draft = NSAttributedString(string: "")
+    private var stopFrames: (() -> Void)?
 
     /// Pending fade-out after the app returns to idle (cancelled if a new active
     /// state arrives first).
@@ -77,7 +80,7 @@ final class OverlayController {
         label.translatesAutoresizingMaskIntoConstraints = false
         dot.translatesAutoresizingMaskIntoConstraints = false
 
-        preview.font = .systemFont(ofSize: 16, weight: .medium)
+        preview.font = PreviewText.font
         preview.textColor = .systemBlue
         preview.lineBreakMode = .byWordWrapping
         preview.maximumNumberOfLines = 0
@@ -126,29 +129,62 @@ final class OverlayController {
 
     /// Resize in place without re-showing the panel or restarting the pulse.
     func applyPreview(_ text: String?) {
-        guard let text else {
-            guard !preview.isHidden else { return }
-            preview.stringValue = ""
-            preview.isHidden = true
-            layoutToFit()
-            return
-        }
+        guard let text, !text.isEmpty else { return clearPreview() }
         let width = min(460, screenUnderMouse().visibleFrame.width * 0.8)
         let bounds = NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
         guard let sizingCell = preview.cell?.copy() as? NSTextFieldCell else { return }
         func measure(_ candidate: String) -> CGFloat {
-            sizingCell.stringValue = candidate
+            sizingCell.attributedStringValue = PreviewText.base(candidate)
             return ceil(sizingCell.cellSize(forBounds: bounds).height)
         }
         let tail = OverlayViewModel.previewTail(text) { measure($0) <= 88 }
-        guard !tail.isEmpty else { return }
+        guard !tail.isEmpty else { return clearPreview() }
         let height = OverlayViewModel.previewHeight(
             measured: measure(tail), previous: preview.isHidden ? 0 : preview.frame.height
         )
-        preview.stringValue = tail
-        preview.isHidden = false
+        draft = PreviewText.base(tail)
+        let now = CACurrentMediaTime()
+        reveal.update(tail, at: now, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         preview.frame = NSRect(x: horizontalPadding, y: verticalPadding, width: width, height: height)
+        preview.isHidden = false
+        drawPreview(at: now)
         layoutToFit()
+    }
+
+    private func clearPreview() {
+        guard !preview.isHidden else { return }
+        stopFrames?()
+        stopFrames = nil
+        reveal = PreviewReveal()
+        draft = NSAttributedString(string: "")
+        preview.attributedStringValue = draft
+        preview.isHidden = true
+        layoutToFit()
+    }
+
+    @objc private func previewTick(_ sender: Any) {
+        drawPreview(at: CACurrentMediaTime())
+    }
+
+    private func drawPreview(at now: TimeInterval) {
+        let frame = reveal.frame(at: now)
+        preview.attributedStringValue = PreviewText.render(draft, words: frame.words)
+        guard frame.animating else {
+            stopFrames?()
+            stopFrames = nil
+            return
+        }
+        guard stopFrames == nil else { return }
+        let tick = #selector(previewTick(_:))
+        if #available(macOS 14, *) {
+            let link = preview.displayLink(target: self, selector: tick)
+            link.add(to: .main, forMode: .common)
+            stopFrames = { link.invalidate() }
+        } else {
+            let timer = Timer(timeInterval: 1.0 / 60, target: self, selector: tick, userInfo: nil, repeats: true)
+            RunLoop.main.add(timer, forMode: .common)
+            stopFrames = { timer.invalidate() }
+        }
     }
 
     /// Show a transient informational banner (e.g. the launch greeting) that is
@@ -236,6 +272,7 @@ final class OverlayController {
     }
 
     private func fadeOut() {
+        clearPreview()
         visibilityGeneration &+= 1
         let generation = visibilityGeneration
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -250,6 +287,31 @@ final class OverlayController {
                 self.panel.orderOut(nil)
             }
         })
+    }
+}
+
+/// Reserve every glyph up front. Only colours change between display ticks.
+@MainActor
+private enum PreviewText {
+    static let font = NSFont.systemFont(ofSize: 16, weight: .medium)
+
+    static func base(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.systemBlue])
+    }
+
+    static func render(_ draft: NSAttributedString, words: [PreviewReveal.Word]) -> NSAttributedString {
+        let result = NSMutableAttributedString(attributedString: draft)
+        for word in words {
+            if word.alpha < 1 {
+                result.addAttribute(.foregroundColor, value: NSColor.systemBlue.withAlphaComponent(word.alpha),
+                                    range: word.range)
+            }
+            if word.highlight > 0 {
+                result.addAttribute(.backgroundColor, value: NSColor.systemBlue.withAlphaComponent(0.24 * word.highlight),
+                                    range: word.range)
+            }
+        }
+        return result
     }
 }
 
