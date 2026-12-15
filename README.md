@@ -40,7 +40,12 @@ cd mac-voice-dictation
 Scripts/install.sh
 ```
 
-The script builds the app, replaces `/Applications/VoiceDictation.app` and opens it.
+The installer builds and verifies the new app before asking the old one to quit.
+If the old app won’t quit, installation stops without replacing it. Quit it and retry.
+On success, the installer opens the new `/Applications/VoiceDictation.app`.
+If replacement and rollback both fail, move `previous.app` from the printed path back to
+`/Applications/VoiceDictation.app`.
+
 To update the app, run `git pull && Scripts/install.sh` in `mac-voice-dictation`.
 To update the local server, run `git pull && scripts/install.sh` in `whisper-service`.
 
@@ -57,13 +62,20 @@ Set **Press Globe key to** to **Do Nothing**, or disable fn in **Hotkeys**.
 ## Usage
 
 Click in a text field and hold **fn/Globe** or **F13**. Both are enabled by default.
-Speak, then release the key. Keep the field focused until the text appears.
-Only the final text is pasted. The app briefly uses the clipboard and tries to restore it.
+The startup hint names the first enabled key. Speak, then release the key that started
+recording. Keep the field focused until the text appears. Only the final text is pasted.
+The app tries to restore your clipboard unless you’ve copied something newer.
 
-From the menu bar, choose **Open Status Window…** to change hotkeys, language,
-server URL or **Launch at Login**. If the icon is hidden, reopen VoiceDictation from Applications.
-Use **Edit Dictionary…** to save words and replacements on the server.
-If you choose a remote server, it receives your audio. Use HTTPS and a server you trust.
+Choose **Open Status Window…** in the menu bar to change hotkeys, language, server URL
+or **Launch at Login**. If the icon is hidden, reopen VoiceDictation from Applications.
+
+Use an HTTP or HTTPS URL with a host, no query or fragment, and a port from 1 to 65535
+if specified. A remote server receives your audio. Use HTTPS and a server you trust.
+A server change applies to dictation on the next hold.
+
+Use **Edit Dictionary…** to save words and replacements on the server. Switching servers
+reloads the dictionary and disables editing until it loads. If you type while saving,
+your newer edits stay in the editor. Save again to send them.
 
 **Live preview is on by default.** Drafts appear in the recording overlay. Each update
 sends up to the last 30 seconds of audio to your server, even if you later cancel.
@@ -81,6 +93,7 @@ Choose **Show Dictation Log** in the menu bar to reveal the folder in Finder.
 The log is `~/Library/Logs/VoiceDictation/holds.jsonl`. Before a new line would take it
 over 5 MB, the app moves the log to `holds.jsonl.1`, replacing the previous backup.
 For holds that end on release without a paste being sent, the app saves a WAV in `audio/`.
+If the microphone stops unexpectedly or captures nothing, the app skips the paste but still saves the WAV.
 It keeps the newest 20 WAVs. Short taps and cancellations save no audio.
 
 To stop logging, uncheck **Keep a local dictation log** in the status window.
@@ -89,6 +102,8 @@ This leaves existing files in place. To delete them, quit the app, move the enti
 
 ## Troubleshooting
 
+- **Could not read saved settings:** unlike a fresh install, the app starts with logging
+  and live preview off. Review your settings before dictating.
 - **Hotkey does nothing:** check [permissions](#permissions) and the **Hotkeys** menu.
   If your external keyboard handles fn internally, map a spare key to F13 in its configurator.
 - **Server unreachable:** choose **Check Server**. For the default server, run

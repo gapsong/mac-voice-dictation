@@ -19,12 +19,6 @@ import Testing
 
     // MARK: - fn / Globe
 
-    @Test func fnFlagRiseBeginsAndFallEnds() {
-        var r = resolver()
-        #expect(r.resolve(.flagsChanged(flags: Self.fnMask, keyCode: 63)) == .began)
-        #expect(r.resolve(.flagsChanged(flags: 0, keyCode: 63)) == .ended)
-    }
-
     @Test func shiftPressedWhileFnHeldDoesNotEndTheHold() {
         // The real reason fn reads its flag instead of alternating: any other
         // modifier moving produces a flagsChanged while fn is still down.

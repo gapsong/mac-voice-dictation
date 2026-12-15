@@ -11,9 +11,7 @@ let package = Package(
         .library(name: "DictationCore", targets: ["DictationCore"]),
     ],
     targets: [
-        // Pure, headless-testable logic: WAV encoding, whisper HTTP client,
-        // config model, and the scoped TLS trust delegate. No AppKit here so it
-        // stays unit-testable and free of UI/permission side effects.
+        // Headless logic, including the HTTP client with system certificate validation.
         .target(
             name: "DictationCore"
         ),

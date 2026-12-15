@@ -23,14 +23,17 @@
 - Keep system certificate validation. Don’t add a trust-all delegate.
 - Anchor silence patterns to the whole normalized utterance. Keep “Thank you.”,
   “Vielen Dank.” and ordinary sentences mentioning a broadcaster as passing cases.
-- Preserve the dedicated signing identity and fallback. Don’t use the login keychain.
+- Preserve the [dedicated signing identity and fallback](docs/DESIGN.md#stable-code-signing).
+  Don’t use the login keychain or ignore signing or search-list errors.
 - After editing `Resources/AppIcon.svg`, run `Scripts/make-icon.sh` with `uv` and
   `iconutil`. Include the regenerated `.icns` and keep both README logos in sync.
 
 ## Verify changes
 
 Use Swift Testing, not XCTest. Run the [local build and tests](README.md#build-and-test)
-on macOS. Report skipped checks separately. Quit the installed app before launching a local build.
+on macOS. Run `/bin/bash Tests/scripts/install.sh` separately from the repository root
+for the installer and signing checks. These use stand-ins, not the real keychain or app.
+Report skipped checks separately. Quit the installed app before launching a local build.
 
 Before release, check on a real Mac:
 
@@ -41,6 +44,8 @@ Before release, check on a real Mac:
    Verify the overlay leaves focus, document and clipboard alone during recording.
    Check that recording gives way to transcription and insertion, then fades out.
    Expect one paste. Paste again by hand to verify clipboard restoration.
+   Repeat with a target that copies a different sample on paste. After a second,
+   paste by hand and check that the newer sample survived.
 3. Speak long enough for drafts to wrap. Check that the latest words stay visible,
    corrections light up and the panel doesn’t shrink mid-draft. Release during a draft
    request and check for one paste. Repeat with Reduce Motion on.
@@ -50,3 +55,7 @@ Before release, check on a real Mac:
    Verify the choices persist and restore the original settings.
 5. Use an unreachable loopback port and synthetic input. Expect a visible error, no paste
    and no crash. Restore the working URL and verify recovery.
+6. With the status window open, choose **Set Server URL...** in the menu bar.
+   Use two test servers with different dictionaries and delayed replies. Check that the
+   fields stay locked until the new words load and a late reply can’t replace them.
+   Edit again during a save. Verify the newer text remains marked unsaved.

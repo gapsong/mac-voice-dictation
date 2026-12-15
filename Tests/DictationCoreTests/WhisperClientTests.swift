@@ -85,20 +85,6 @@ import Foundation
         let request = WhisperRequestFactory.healthRequest(baseURL: prefixed)
         #expect(request.url?.absoluteString == "https://example.test:9443/api/health")
     }
-
-    @Test func dictionaryGetAndPutRequestShape() throws {
-        let getReq = WhisperRequestFactory.dictionaryGetRequest(baseURL: baseURL)
-        #expect(getReq.httpMethod == "GET")
-        #expect(getReq.url?.absoluteString == "https://whisper.example.com:9443/dictionary")
-
-        let dict = WhisperDictionary(words: ["Supabase"], replacements: ["Super base": "Supabase"])
-        let putReq = try WhisperRequestFactory.dictionaryPutRequest(baseURL: baseURL, dictionary: dict)
-        #expect(putReq.httpMethod == "PUT")
-        #expect(putReq.url?.absoluteString == "https://whisper.example.com:9443/dictionary")
-        #expect(putReq.value(forHTTPHeaderField: "Content-Type") == "application/json")
-        let decoded = try JSONDecoder().decode(WhisperDictionary.self, from: #require(putReq.httpBody))
-        #expect(decoded == dict)
-    }
 }
 
 @Suite struct HealthResponseTests {
@@ -106,13 +92,13 @@ import Foundation
     @Test func explicitReadyFlagWins() throws {
         let ready = try JSONDecoder().decode(
             HealthResponse.self,
-            from: Data(#"{"model":"m","state":"ready","ready":true}"#.utf8)
+            from: Data(#"{"model":"m","state":"sleeping","ready":true}"#.utf8)
         )
         #expect(ready.isReady == true)
 
         let notReady = try JSONDecoder().decode(
             HealthResponse.self,
-            from: Data(#"{"model":"m","state":"sleeping","ready":false}"#.utf8)
+            from: Data(#"{"model":"m","state":"ready","ready":false}"#.utf8)
         )
         #expect(notReady.isReady == false)
     }

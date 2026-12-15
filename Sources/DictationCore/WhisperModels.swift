@@ -152,7 +152,7 @@ public struct WhisperDictionary: Codable, Equatable, Sendable {
 public enum WhisperError: Error, Equatable, Sendable {
     /// Proxy reachable but backend down (HTTP 502).
     case backendDown
-    /// Model not yet loaded after `/start` (retried once, still not ready).
+    /// Model not ready (HTTP 500/503). Final transcription retries up to three times.
     case notReady
     /// Backend returned an empty transcription.
     case emptyText

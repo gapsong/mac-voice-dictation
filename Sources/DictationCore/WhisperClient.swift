@@ -5,10 +5,6 @@ import Foundation
 /// can be unit-tested without hitting the network.
 public enum WhisperRequestFactory {
 
-    public enum RequestError: Error, Equatable {
-        case invalidBaseURL
-    }
-
     /// `GET /health`
     public static func healthRequest(baseURL: URL) -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent("health"))

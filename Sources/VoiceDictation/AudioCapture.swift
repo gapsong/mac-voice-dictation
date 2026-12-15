@@ -153,11 +153,9 @@ final class AudioCapture {
         let frames = Int(outBuffer.frameLength)
         guard frames > 0 else { return }
 
-        let pointer = channelData[0]
-        let slice = Array(UnsafeBufferPointer(start: pointer, count: frames))
-
-        lock.lock()
-        accumulated.append(contentsOf: slice)
-        lock.unlock()
+        withExtendedLifetime(outBuffer) {
+            let samples = UnsafeBufferPointer(start: channelData[0], count: frames)
+            lock.withLock { accumulated.append(contentsOf: samples) }
+        }
     }
 }

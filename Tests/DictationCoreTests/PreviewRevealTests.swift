@@ -15,7 +15,6 @@ import Testing
     @Test func correctionsKeepBothNeighbours() {
         let correction = diff("Das ist ein Test", "Das ist kein Test")
         #expect(correction.edits == [.stable(0), .stable(1), .changed, .stable(3)])
-        #expect(correction.removed == ["ein"])
         let spelling = diff("hello there", "Hello there!")
         #expect(spelling.words == ["Hello", "there!"])
         #expect(spelling.edits == [.changed, .changed])
@@ -25,12 +24,11 @@ import Testing
         #expect(diff("one three", "one two three").edits == [.stable(0), .added, .stable(1)])
         let deletion = diff("one two three", "one three")
         #expect(deletion.edits == [.stable(0), .stable(2)])
-        #expect(deletion.removed == ["two"])
     }
 
     @Test func emptyDrafts() {
         #expect(diff("", "first").edits == [.added])
-        #expect(diff("first", "").removed == ["first"])
+        #expect(diff("first", "").edits.isEmpty)
         #expect(diff("", "").edits.isEmpty)
     }
 

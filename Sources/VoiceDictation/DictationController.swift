@@ -10,7 +10,7 @@ final class DictationController {
 
     private let log = Logger(subsystem: "com.firstmate.VoiceDictation", category: "Dictation")
 
-    private let store: ConfigStore
+    private let store: UserDefaultsConfigStore
     private(set) var config: AppConfig
 
     let holdLog: HoldLog
@@ -43,7 +43,7 @@ final class DictationController {
 
     private static let invalidServer = "Invalid server URL. Check Settings."
 
-    init(store: ConfigStore, config: AppConfig, holdLog: HoldLog) {
+    init(store: UserDefaultsConfigStore, config: AppConfig, holdLog: HoldLog) {
         self.holdLog = holdLog
         self.store = store
         self.config = config

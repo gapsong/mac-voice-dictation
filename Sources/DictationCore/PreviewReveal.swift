@@ -11,7 +11,6 @@ struct PreviewDiff {
 
     let words: [Substring]
     let edits: [Edit]
-    let removed: [Substring]
 
     static func words(in text: String) -> [Substring] {
         // The truncation marker is HUD chrome, not a correction or a new word.
@@ -29,7 +28,6 @@ struct PreviewDiff {
             case let .insert(offset, _, _): insertions.insert(offset)
             }
         }
-        removed = deletions.map { previous[$0] }
 
         // Between common words, pair inserts with deletes left to right.
         // Surplus inserts are additions; surplus deletes just scroll away.
