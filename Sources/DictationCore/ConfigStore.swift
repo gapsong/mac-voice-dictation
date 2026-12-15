@@ -13,6 +13,7 @@ public final class UserDefaultsConfigStore: ConfigStore {
 
     private let defaults: UserDefaults
     private let key: String
+    public private(set) var loadFailed = false
 
     public init(defaults: UserDefaults = .standard, key: String = "AppConfig") {
         self.defaults = defaults
@@ -20,11 +21,18 @@ public final class UserDefaultsConfigStore: ConfigStore {
     }
 
     public func load() -> AppConfig {
-        guard let data = defaults.data(forKey: key),
-              let config = try? JSONDecoder().decode(AppConfig.self, from: data) else {
-            return .default
+        loadFailed = false
+        guard let value = defaults.object(forKey: key) else { return .default }
+        do {
+            guard let data = value as? Data else { throw CocoaError(.coderReadCorrupt) }
+            return try JSONDecoder().decode(AppConfig.self, from: data)
+        } catch {
+            loadFailed = true
+            var safe = AppConfig.default
+            safe.keepLocalLog = false
+            safe.livePreview = false
+            return safe
         }
-        return config
     }
 
     public func save(_ config: AppConfig) {

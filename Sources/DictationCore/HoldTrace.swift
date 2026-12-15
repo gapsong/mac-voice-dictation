@@ -214,3 +214,57 @@ private extension WhisperError {
         }
     }
 }
+
+/// The key currently down can be a rejected press while an earlier hold is
+/// still processing. Keep the recording destination independent of logging.
+@MainActor
+public struct HoldState {
+    public private(set) var pressed: HoldTrace?
+    public private(set) var processing: HoldTrace?
+    public private(set) var recordingClient: WhisperClient?
+    private var busyPress = false
+
+    public init() {}
+
+    public mutating func press(_ trace: HoldTrace?, busy: AppStatus?) {
+        pressed = trace
+        busyPress = busy != nil
+        if let busy { trace?.captureFailed("Busy: " + busy.menuText) }
+    }
+
+    public func status(_ status: AppStatus) {
+        if let processing { processing.status(status) }
+        else if !busyPress { pressed?.status(status) }
+    }
+
+    public mutating func started(client: WhisperClient) {
+        recordingClient = client
+    }
+
+    public enum Release {
+        case discard
+        case failed(String)
+        case transcribe(WhisperClient)
+    }
+
+    public mutating func release(committed: Bool, reason: String, samples: [Int16], endedAt: Date = Date(),
+                                 engineStopped: Bool = false, configurationChanged: Bool = false) -> Release {
+        pressed?.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
+                         engineStopped: engineStopped, configurationChanged: configurationChanged)
+        guard let client = recordingClient else { return .discard }
+        recordingClient = nil
+        guard committed else { return .discard }
+        if engineStopped { return .failed("Microphone stopped during recording") }
+        if samples.isEmpty { return .failed("No audio captured") }
+        processing = pressed
+        pressed = nil
+        return .transcribe(client)
+    }
+
+    public mutating func finishPress() { pressed = nil }
+    public mutating func finishProcessing() { processing = nil }
+    public mutating func discardTraces() {
+        pressed = nil
+        processing = nil
+    }
+}

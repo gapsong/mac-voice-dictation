@@ -72,6 +72,7 @@ final class HotkeyMonitor {
 
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        resolver.synchronize(isDown: Self.isDown)
         CGEvent.tapEnable(tap: tap, enable: true)
 
         self.eventTap = tap
@@ -105,15 +106,24 @@ final class HotkeyMonitor {
     // MARK: - Event handling
 
     private func handle(type: CGEventType, event: CGEvent) {
-        // The system may disable the tap under load; re-enable it.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+            guard let tap = eventTap else { return }
+            // Re-enable first so a release after the snapshot is still delivered.
+            CGEvent.tapEnable(tap: tap, enable: true)
+            let end = Date()
+            let duration = end.timeIntervalSinceReferenceDate - pressStartedAt
+            let recovery = resolver.recoverTap(heldFor: duration, debounce: debounce, isDown: Self.isDown)
+            if case let .end(committed) = recovery {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onPressEnd?(committed, "tap_disabled_release", end)
+                }
+            }
             return
         }
 
         guard let resolved = Self.event(from: type, event: event) else { return }
 
-        let outcome = resolver.resolve(resolved)
+        let outcome = resolver.resolve(resolved, isDown: Self.isDown)
         HotkeyDiagnostics.log("\(Self.describe(resolved, event: event)) -> \(outcome)")
 
         switch outcome {
@@ -128,6 +138,15 @@ final class HotkeyMonitor {
             DispatchQueue.main.async { [weak self] in self?.onPressEnd?(committed, "key_up", end) }
         case .ignored:
             break
+        }
+    }
+
+    private static func isDown(_ trigger: HotkeyTrigger) -> Bool {
+        switch trigger {
+        case .modifierFlag(let mask):
+            return CGEventSource.flagsState(.combinedSessionState).rawValue & mask != 0
+        case .modifierKey(let code), .regularKey(let code):
+            return CGEventSource.keyState(.combinedSessionState, key: code)
         }
     }
 

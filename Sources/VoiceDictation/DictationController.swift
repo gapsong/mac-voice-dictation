@@ -14,11 +14,9 @@ final class DictationController {
     private(set) var config: AppConfig
 
     let holdLog: HoldLog
-    // A new press can arrive while a released hold is still transcribing.
-    private var pressed: HoldTrace?
-    private var processing: HoldTrace?
+    private var holds = HoldState()
     private let audio = AudioCapture()
-    private var client: WhisperClient
+    private var client: WhisperClient?
 
     /// Fan-out of status changes to every UI surface that reflects it: the
     /// menu-bar icon, the on-screen overlay, and the settings window. A list
@@ -26,10 +24,7 @@ final class DictationController {
     private var statusObservers: [(AppStatus) -> Void] = []
     private(set) var status: AppStatus = .idle {
         didSet {
-            if status != oldValue {
-                pressed?.status(status)
-                processing?.status(status)
-            }
+            if status != oldValue { holds.status(status) }
             statusObservers.forEach { $0(status) }
         }
     }
@@ -46,32 +41,30 @@ final class DictationController {
     private var preview: LivePreviewScheduler?
     private var transcribeTask: Task<Void, Never>?
 
-    init(store: ConfigStore, holdLog: HoldLog) {
+    private static let invalidServer = "Invalid server URL. Check Settings."
+
+    init(store: ConfigStore, config: AppConfig, holdLog: HoldLog) {
         self.holdLog = holdLog
         self.store = store
-        let config = store.load()
         self.config = config
-        self.client = DictationController.makeClient(for: config)
-    }
-
-    private static func makeClient(for config: AppConfig) -> WhisperClient {
-        let url = config.serverBaseURL ?? URL(string: AppConfig.defaultServerURL)!
-        return WhisperClient(baseURL: url)
+        self.client = config.serverBaseURL.map { WhisperClient(baseURL: $0) }
+        if client == nil { status = .error(Self.invalidServer) }
     }
 
     // MARK: - Recording lifecycle
 
     /// Hotkey pressed: begin recording and proactively warm the model.
     func beginRecording(hotkey: String, startedAt: Date) {
-        if holdLog.enabled {
-            pressed = HoldTrace(hotkey: hotkey, baseURL: client.baseURL, startedAt: startedAt) {
-                AudioCapture.defaultDevice()
-            }
-        }
-        guard status == .idle || isErrorLike(status) else {
-            pressed?.captureFailed("Busy: " + status.menuText)
+        let available = status == .idle || isErrorLike(status)
+        guard let client else {
+            if available { status = .error(Self.invalidServer) }
             return
         }
+        let pressed = holdLog.enabled ? HoldTrace(hotkey: hotkey, baseURL: client.baseURL, startedAt: startedAt) {
+            AudioCapture.defaultDevice()
+        } : nil
+        holds.press(pressed, busy: available ? nil : status)
+        guard available else { return }
 
         guard Permissions.hasMicrophone else {
             pressed?.captureFailed("Microphone permission missing")
@@ -92,6 +85,7 @@ final class DictationController {
             log.error("audio.start failed: \(error.localizedDescription)")
             return
         }
+        holds.started(client: client)
         status = .recording
 
         // Observe the existing key-down request; never wait for it on release.
@@ -102,7 +96,8 @@ final class DictationController {
     }
 
     private func startPreviewIfEnabled() {
-        guard config.livePreview, audio.isRecording else { return }
+        guard config.livePreview, let client = holds.recordingClient else { return }
+        let pressed = holds.pressed
         let language = config.language
         preview = LivePreviewScheduler(
             trace: pressed,
@@ -120,21 +115,20 @@ final class DictationController {
         let currentPreview = preview
         preview = nil
         let (samples, stopped, changed) = audio.stop()
-        pressed?.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
-                         engineStopped: stopped, configurationChanged: changed)
-        guard status == .recording, committed, !samples.isEmpty else {
+        let release = holds.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
+                                    engineStopped: stopped, configurationChanged: changed)
+        guard case let .transcribe(client) = release else {
             currentPreview?.stop()
-            if status == .recording { status = .idle }
-            holdLog.submit(pressed)
-            pressed = nil
+            if case let .failed(message) = release { status = .error(message) }
+            else if status == .recording { status = .idle }
+            holdLog.submit(holds.pressed)
+            holds.finishPress()
             return
         }
 
-        processing = pressed
-        pressed = nil
         transcribeTask = FinalTranscription.start(
             preview: currentPreview, samples: samples, client: client, language: config.language,
-            trace: processing,
+            trace: holds.processing,
             status: { [weak self] in self?.status = $0 },
             insert: { [weak self] in self?.handleTranscription($0) },
             failure: { [weak self] error in
@@ -160,7 +154,7 @@ final class DictationController {
             finishProcessing()
             return
         }
-        processing?.inserted(trimmed)
+        holds.processing?.inserted(trimmed)
         // Give the paste a beat, then return to idle.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             if case .inserting = self?.status { self?.status = .idle }
@@ -169,8 +163,8 @@ final class DictationController {
     }
 
     private func finishProcessing() {
-        holdLog.submit(processing)
-        processing = nil
+        holdLog.submit(holds.processing)
+        holds.finishProcessing()
     }
 
     func cancelForExit() {
@@ -191,6 +185,7 @@ final class DictationController {
     /// Runs a `/health` probe and reports a human-readable line (used by the
     /// menu's "Check server" action).
     func checkServer() async -> String {
+        guard let client else { return Self.invalidServer }
         do {
             let health = try await client.health()
             return "Server: \(health.state.rawValue)\(health.isReady ? " (ready)" : "") - \(health.model ?? "?")"
@@ -204,11 +199,13 @@ final class DictationController {
     // MARK: - Dictionary
 
     func fetchDictionary() async throws -> WhisperDictionary {
-        try await client.fetchDictionary()
+        guard let client else { throw WhisperError.unreachable(Self.invalidServer) }
+        return try await client.fetchDictionary()
     }
 
     func saveDictionary(_ dictionary: WhisperDictionary) async throws -> WhisperDictionary {
-        try await client.saveDictionary(dictionary)
+        guard let client else { throw WhisperError.unreachable(Self.invalidServer) }
+        return try await client.saveDictionary(dictionary)
     }
 
     // MARK: - Config mutation
@@ -217,17 +214,15 @@ final class DictationController {
         var updated = config
         mutate(&updated)
         let urlChanged = updated.serverBaseURLString != config.serverBaseURLString
-        let previewChanged = urlChanged || updated.language != config.language
+        let previewChanged = updated.language != config.language
             || updated.livePreview != config.livePreview || updated.previewInterval != config.previewInterval
-        if !updated.keepLocalLog {
-            pressed = nil
-            processing = nil
-        }
+        if !updated.keepLocalLog { holds.discardTraces() }
         holdLog.enabled = updated.keepLocalLog
         config = updated
         store.save(updated)
         if urlChanged {
-            client = DictationController.makeClient(for: updated)
+            client = updated.serverBaseURL.map { WhisperClient(baseURL: $0) }
+            if status == .error(Self.invalidServer), client != nil { status = .idle }
         }
         if previewChanged, audio.isRecording {
             preview?.stop()
