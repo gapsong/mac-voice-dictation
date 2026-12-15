@@ -61,7 +61,7 @@ Default server: `http://127.0.0.1:9876` (whisper-service; uvicorn; model `large-
 The server boots **asleep** and takes a few seconds to load the model after `/start`. Transcribing before the model is up does **not** return a tidy 503 - it returns **HTTP 500** ("NoneType has no attribute transcribe"). So:
 
 - `WhisperClient.transcribeOnce` maps **both 500 and 503** to `.notReady`, and `transcribe` retries `.notReady` a bounded number of times (`maxTranscribeAttempts`) with exponential backoff.
-- Before sending audio, `DictationController.endRecording` gates on `WhisperClient.waitUntilReady` (polls `GET /health` until `isReady`, bounded ~15s), surfacing the `AppStatus.warmingUp` state ("Warming up server…") only when it actually has to wait.
+- Before sending audio, `FinalTranscription.start` gates on `WhisperClient.waitUntilReady` (polls `GET /health` until `isReady`, bounded ~15s), surfacing the `AppStatus.warmingUp` state ("Warming up server…") only when it actually has to wait.
 - `HealthResponse.ready` is **optional**; readiness is read via `isReady` (`ready ?? (state == .ready)`) so a `{"state":"ready"}` body without the flag still decodes and counts as ready - previously this made `/start` decoding throw-and-swallow.
 
 Do not "simplify" the transcribe path back to a single retry or drop the health gate: that reintroduces the 500 race that blocks real dictation on a cold server.
@@ -80,7 +80,7 @@ Whisper was trained on subtitled video, so near-silence yields the boilerplate t
 - `AppConfig.livePreview` defaults to on; `previewInterval` defaults to 1.25 seconds, including for old configs. Use the status window to change either.
 - `LivePreviewScheduler` is single-flight: skip busy ticks **before** copying audio. Each eligible tick (≥0.8 s) takes a non-consuming snapshot; `WhisperClient.preview` checks `/health` and uses `transcribeOnce` (same silence filter, no retries). Skip failures silently; never change `AppStatus` or touch the clipboard for a draft.
 - On release **or cancel**, stop the ticker, cancel the request and clear the HUD before the final path. The cancelled task itself is the generation token: check cancellation after awaiting, before touching the slot or HUD. Keep final readiness polling and retries independent.
-- Repeated full WAVs cost more on long holds. Cancellation cannot recall audio already sent or guarantee that whisper-service stops inference. Never wait for a draft to finish before starting the final request.
+- Copy and send at most the latest 30 s for a draft. Cancellation cannot recall audio already sent or guarantee that whisper-service stops inference. Never wait for a draft to finish before starting the final request; always encode the full recording off the main thread.
 
 ## Architecture
 

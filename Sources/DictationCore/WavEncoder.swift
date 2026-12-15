@@ -65,9 +65,12 @@ public enum WavEncoder {
         // data sub-chunk
         data.append(ascii: "data")
         data.append(littleEndian: UInt32(dataByteCount))
-        for sample in samples {
-            data.append(littleEndian: UInt16(bitPattern: sample))
-        }
+        // All supported Macs store Int16 in WAV byte order.
+        #if _endian(little)
+        samples.withUnsafeBytes { data.append(contentsOf: $0) }
+        #else
+        samples.map(\.littleEndian).withUnsafeBytes { data.append(contentsOf: $0) }
+        #endif
 
         return data
     }

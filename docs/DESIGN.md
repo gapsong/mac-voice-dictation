@@ -46,13 +46,14 @@ For the same reason, opening the app again while it runs (`applicationShouldHand
 ### Live preview
 
 While recording, a separate clock ticks every 1.25 s by default. Busy ticks are skipped, not queued.
-After at least 0.8 s of audio, `AudioCapture.snapshot()` copies the accumulated PCM under the tap lock without draining it.
+Each eligible tick copies at most the latest 30 seconds of PCM under the tap lock without draining the recording. Drafts require at least 0.8 s of audio.
 `WhisperClient.preview` checks readiness, encodes the snapshot outside the lock and makes one `/transcribe` attempt.
 The same silence filter applies, but failures leave the last good draft alone. Only the HUD receives drafts, never the clipboard or `AppStatus`.
-The HUD measures a wrapped suffix so the latest words stay visible; the audio itself is never truncated.
+The HUD measures a wrapped suffix in a separate cell, sets the visible text once and reserves the tallest draft height until the preview clears.
 
 Release or cancellation clears the draft and cancels both tasks. Each request's cancellation flag identifies a superseded generation even if the server replies late.
-A committed release transcribes the entire recording independently. Full snapshots mean more server work on long holds; cancelling a request may not stop inference already in progress.
+On committed release, `FinalTranscription` switches to “Transcribing…” synchronously and encodes the complete PCM buffer off the main thread. It never waits for a draft.
+Cancellation may not stop inference already in progress. The request timeout is `max(30, 0.25 × audio seconds + 10)` seconds: the upper observed processing rate plus room for a pending preview and transport. A three-minute recording gets 55 seconds.
 
 ## Hotkeys
 
@@ -117,7 +118,7 @@ After `/start`, the model needs a moment to load.
 A `/transcribe` before that does not return a clean 503, it returns HTTP 500.
 So the app does two things:
 
-- Before it sends audio, it polls `GET /health` until the server is ready (at most about 15 s) and shows "Warming up server…" while it waits.
+- Before sending the final audio it polls `GET /health` with one 15 s monotonic deadline, including the first probe. A non-ready response switches the HUD to “Warming up server…” while it waits.
 - `WhisperClient` treats both 500 and 503 as "not ready" and retries a bounded number of times with exponential backoff.
 
 `HealthResponse.ready` is optional: `{"state":"ready"}` without the flag still counts as ready.

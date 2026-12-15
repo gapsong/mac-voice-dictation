@@ -135,13 +135,18 @@ final class OverlayController {
         }
         let width = min(460, screenUnderMouse().visibleFrame.width * 0.8)
         let bounds = NSRect(x: 0, y: 0, width: width, height: .greatestFiniteMagnitude)
+        guard let sizingCell = preview.cell?.copy() as? NSTextFieldCell else { return }
         func measure(_ candidate: String) -> CGFloat {
-            preview.stringValue = candidate
-            return ceil(preview.cell?.cellSize(forBounds: bounds).height ?? 0)
+            sizingCell.stringValue = candidate
+            return ceil(sizingCell.cellSize(forBounds: bounds).height)
         }
         let tail = OverlayViewModel.previewTail(text) { measure($0) <= 88 }
-        let height = measure(tail)
-        preview.isHidden = tail.isEmpty
+        guard !tail.isEmpty else { return }
+        let height = OverlayViewModel.previewHeight(
+            measured: measure(tail), previous: preview.isHidden ? 0 : preview.frame.height
+        )
+        preview.stringValue = tail
+        preview.isHidden = false
         preview.frame = NSRect(x: horizontalPadding, y: verticalPadding, width: width, height: height)
         layoutToFit()
     }

@@ -4,6 +4,14 @@ import Foundation
 
 @Suite struct OverlayViewModelTests {
 
+    @Test func previewHeightOnlyGrowsUntilCleared() {
+        let first = OverlayViewModel.previewHeight(measured: 20, previous: 0)
+        let wrapped = OverlayViewModel.previewHeight(measured: 80, previous: first)
+        #expect(wrapped == 80)
+        #expect(OverlayViewModel.previewHeight(measured: 40, previous: wrapped) == 80)
+        #expect(OverlayViewModel.previewHeight(measured: 20, previous: 0) == 20)
+    }
+
     @Test func previewKeepsNewestWordsAndShortDrafts() {
         let short = OverlayViewModel.previewTail("Guten Morgen") { $0.count <= 12 }
         #expect(short == "Guten Morgen")

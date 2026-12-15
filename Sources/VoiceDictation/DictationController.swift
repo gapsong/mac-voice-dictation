@@ -94,50 +94,26 @@ final class DictationController {
 
     /// Hotkey released. `committed` is false for an accidental sub-debounce tap.
     func endRecording(committed: Bool) {
-        preview?.stop()
+        let currentPreview = preview
         preview = nil
-        guard status == .recording, audio.isRecording else {
-            // Nothing was recording (e.g. blocked on permission); reset the tap.
-            _ = audio.stop()
+        let samples = audio.stop()
+        guard status == .recording, committed, !samples.isEmpty else {
+            currentPreview?.stop()
+            if status == .recording { status = .idle }
             return
         }
 
-        let wav = audio.stop()
-
-        guard committed, let wav, !wav.isEmpty else {
-            status = .idle
-            return
-        }
-
-        let client = self.client
-        let language = config.language
-
-        transcribeTask = Task { [weak self] in
-            guard let self else { return }
-
-            // The model may still be loading from the /start we fired on
-            // hotkey-down; sending audio too early makes the server 500. Wait
-            // (bounded) for readiness, surfacing "Warming up server..." only if
-            // we actually have to wait. Choose the first post-recording status
-            // from the readiness result so a cold server never flashes
-            // "Transcribing..." before "Warming up...".
-            if await !client.isReadyNow() {
-                self.status = .warmingUp
-                await client.waitUntilReady()
+        transcribeTask = FinalTranscription.start(
+            preview: currentPreview, samples: samples, client: client, language: config.language,
+            status: { [weak self] in self?.status = $0 },
+            insert: { [weak self] in self?.handleTranscription($0) },
+            failure: { [weak self] error in
+                guard let self else { return }
+                let message = (error as? WhisperError)?.userMessage ?? "Transcription failed"
+                self.status = .error(message)
+                self.log.error("transcribe failed: \(message)")
             }
-            self.status = .transcribing
-
-            do {
-                let response = try await client.transcribe(wavData: wav, language: language)
-                self.handleTranscription(response.text)
-            } catch let error as WhisperError {
-                self.status = .error(error.userMessage)
-                self.log.error("transcribe failed: \(error.userMessage)")
-            } catch {
-                self.status = .error("Transcription failed")
-                self.log.error("transcribe failed: \(error.localizedDescription)")
-            }
-        }
+        )
     }
 
     private func handleTranscription(_ text: String) {

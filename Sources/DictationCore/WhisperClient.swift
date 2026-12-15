@@ -34,6 +34,11 @@ public enum WhisperRequestFactory {
         request.httpMethod = "POST"
         request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
         request.setValue(language.rawValue, forHTTPHeaderField: "X-Language")
+        // The wire format is always canonical 16 kHz mono Int16. Allow 0.25 s
+        // per audio second plus 10 s for a pending 30 s preview and transport.
+        let bytesPerSecond = Int(WavEncoder.defaultSampleRate) * MemoryLayout<Int16>.size
+        let seconds = Double(max(0, wavData.count - 44)) / Double(bytesPerSecond)
+        request.timeoutInterval = max(30, 0.25 * seconds + 10)
         request.httpBody = wavData
         return request
     }
@@ -75,7 +80,7 @@ public final class WhisperClient: Sendable {
     /// - Parameters:
     ///   - baseURL: Server base, e.g. `http://127.0.0.1:9876`.
     ///   - session: Inject a custom session for tests; defaults to an ephemeral
-    ///     session with a 30 s request timeout.
+    ///     session with a 30 s default, overridden for long transcriptions.
     public init(baseURL: URL, session: URLSession? = nil) {
         self.baseURL = baseURL
         if let session {
@@ -157,23 +162,63 @@ public final class WhisperClient: Sendable {
     @discardableResult
     public func waitUntilReady(
         timeout: TimeInterval = WhisperClient.defaultReadyTimeout,
-        pollInterval: TimeInterval = WhisperClient.defaultReadyPollInterval
+        pollInterval: TimeInterval = WhisperClient.defaultReadyPollInterval,
+        onWaiting: @escaping @MainActor @Sendable () -> Void = {}
     ) async -> Bool {
-        let polls = max(1, Int((timeout / pollInterval).rounded(.up)))
-        for poll in 0..<polls {
-            if await isReadyNow() { return true }
-            if poll < polls - 1 {
-                try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        // A request timeout alone is an inactivity limit. Race the whole loop
+        // against the same deadline so even a stalled first probe is cancelled.
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await Self.pollReady(until: deadline, pollInterval: pollInterval, onWaiting: onWaiting) {
+                    await self.isReadyNow()
+                }
             }
+            group.addTask {
+                do { try await Task.sleep(until: deadline, clock: .continuous) }
+                catch { return false } // The poll finished first.
+                return false
+            }
+            defer { group.cancelAll() }
+            return await group.next() ?? false
+        }
+    }
+
+    static func pollReady(
+        until deadline: ContinuousClock.Instant, pollInterval: TimeInterval,
+        now: () -> ContinuousClock.Instant = { .now },
+        onWaiting: @MainActor () -> Void = {},
+        probe: () async -> Bool
+    ) async -> Bool {
+        var first = true
+        while !Task.isCancelled, now() < deadline {
+            let ready = await probe()
+            guard !Task.isCancelled, now() < deadline else { return false }
+            if ready { return true }
+            if first {
+                await onWaiting()
+                first = false
+            }
+            do { try await Task.sleep(for: .seconds(pollInterval)) }
+            catch { return false } // Cancelled by the deadline or caller.
         }
         return false
+    }
+
+    /// One Whisper window. Copy just the suffix under the capture lock so the
+    /// next audio tap never has to copy the entire recording on mutation.
+    private static let previewWindowSamples = 30 * Int(WavEncoder.defaultSampleRate)
+
+    public static func previewSnapshot(_ samples: [Int16]) -> [Int16] {
+        samples.withUnsafeBufferPointer { Array($0.suffix(previewWindowSamples)) }
     }
 
     /// Best effort only. Check readiness for each snapshot, then reuse the
     /// final path's format and silence filter, but never its retry budget.
     public func preview(samples: [Int16], language: WhisperLanguage) async -> String? {
-        guard !Task.isCancelled, await isReadyNow(), !Task.isCancelled,
-              let wav = try? WavEncoder.encode(samples: samples), !Task.isCancelled,
+        guard !Task.isCancelled, await isReadyNow(), !Task.isCancelled else { return nil }
+        let window = samples.count > Self.previewWindowSamples ? Self.previewSnapshot(samples) : samples
+        guard let wav = try? WavEncoder.encode(samples: window), !Task.isCancelled,
               let result = try? await transcribeOnce(wavData: wav, language: language)
         else { return nil }
         return result.text.trimmingCharacters(in: .whitespacesAndNewlines)

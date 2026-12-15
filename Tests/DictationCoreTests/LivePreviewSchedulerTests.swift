@@ -3,6 +3,17 @@ import Testing
 
 @Suite @MainActor
 struct LivePreviewSchedulerTests {
+    @Test func previewSnapshotKeepsNewestSamplesWithoutDrainingCapture() {
+        let short: [Int16] = [1, 2, 3]
+        #expect(WhisperClient.previewSnapshot(short) == short)
+        let window = [Int16](repeating: 2, count: 30 * 16_000)
+        let capture = short + window
+        let snapshot = WhisperClient.previewSnapshot(capture)
+        #expect(snapshot.count == window.count)
+        #expect(snapshot.elementsEqual(window))
+        #expect(capture.first == 1)
+    }
+
     @Test func gatesOnAudioAndSkipsBusyTicksBeforeCopying() async throws {
         var samples = [Int16](repeating: 1, count: 12_799)
         var copies = 0
