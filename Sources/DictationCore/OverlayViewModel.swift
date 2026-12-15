@@ -63,6 +63,11 @@ public enum OverlayViewModel {
         }
     }
 
+    /// Reserve the tallest draft for this hold; a cleared HUD starts at zero.
+    public static func previewHeight(measured: CGFloat, previous: CGFloat) -> CGFloat {
+        max(previous, measured)
+    }
+
     /// Keep the newest words visible. Bound work for long dictations and
     /// cut by grapheme if the last token alone is wider than the whole HUD.
     public static func previewTail(_ text: String, fits: (String) -> Bool) -> String {

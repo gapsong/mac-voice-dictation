@@ -7,20 +7,33 @@ import Foundation
 final class StubURLProtocol: URLProtocol {
     /// (statusCode, body) per request, consumed in order. Set before each test.
     nonisolated(unsafe) static var responses: [(Int, Data)] = []
-    nonisolated(unsafe) static var requestCount = 0
+    nonisolated(unsafe) static var requests: [URLRequest] = []
+    static var requestCount: Int { requests.count }
+    nonisolated(unsafe) static var holdPreview: (() async -> Void)?
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         let index = Self.requestCount
-        Self.requestCount += 1
+        Self.requests.append(request)
         let (status, body): (Int, Data)
         if index < Self.responses.count {
             (status, body) = Self.responses[index]
         } else {
             (status, body) = Self.responses.last ?? (200, Data())
         }
+        if index == 1, let hold = Self.holdPreview {
+            Task {
+                await hold()
+                reply(status, body)
+            }
+        } else {
+            reply(status, body)
+        }
+    }
+
+    private func reply(_ status: Int, _ body: Data) {
         if status == 0 { // Script a transport timeout, not an HTTP response.
             client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
             return
@@ -37,6 +50,22 @@ final class StubURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+
+    // URLSession can replace the original body with a stream.
+    static func audioBody(_ request: URLRequest) throws -> Data {
+        if let data = request.httpBody { return data }
+        let stream = try #require(request.httpBodyStream)
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 32_768)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            if count < 0 { throw stream.streamError ?? URLError(.cannotDecodeRawData) }
+            if count == 0 { return data }
+            data.append(buffer, count: count)
+        }
+    }
 }
 
 /// Serialized because the stub protocol shares process-wide static state.
@@ -47,11 +76,87 @@ struct WhisperClientBehaviorTests {
 
     private func makeClient(_ responses: [(Int, Data)]) -> WhisperClient {
         StubURLProtocol.responses = responses
-        StubURLProtocol.requestCount = 0
+        StubURLProtocol.requests = []
         let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
         config.protocolClasses = [StubURLProtocol.self]
         let session = URLSession(configuration: config)
         return WhisperClient(baseURL: baseURL, session: session)
+    }
+
+    @Test @MainActor func releaseWhilePreviewIsPendingPastesOnlyFullFinal() async throws {
+        let ready = Data(#"{"state":"ready"}"#.utf8)
+        let client = makeClient([
+            (200, ready), (200, Data(#"{"text":"late draft"}"#.utf8)),
+            (200, ready), (200, Data(#"{"text":"Final"}"#.utf8)),
+        ])
+        let (stream, replies) = AsyncStream<CheckedContinuation<Void, Never>>.makeStream()
+        var pending = stream.makeAsyncIterator()
+        StubURLProtocol.holdPreview = { await withCheckedContinuation { replies.yield($0) } }
+        defer { StubURLProtocol.holdPreview = nil }
+        let samples = [Int16](repeating: 1, count: 180 * 16_000)
+        var displayed: [String?] = []
+        var pasted: [String] = []
+        var states: [AppStatus] = [.recording]
+        let preview = LivePreviewScheduler(
+            snapshot: { samples },
+            request: { pcm in
+                // Simulate a transport that finishes even after cancellation.
+                defer { replies.finish() }
+                return await Task { await client.preview(samples: pcm, language: .de) }.value
+            },
+            display: { displayed.append($0) }
+        )
+        preview.start(interval: .three)
+        let draft = try #require(preview.tick())
+        let pendingReply = await pending.next()
+        let reply = try #require(pendingReply)
+        #expect(preview.tick() == nil)
+        let final = FinalTranscription.start(
+            preview: preview, samples: samples, client: client, language: .de,
+            encode: { pcm in
+                #expect(!Thread.isMainThread)
+                return try WavEncoder.encode(samples: pcm)
+            },
+            status: { states.append($0) }, insert: { pasted.append($0) }, failure: { Issue.record($0) }
+        )
+        #expect(states.last == .transcribing)
+        #expect(draft.isCancelled)
+        #expect(displayed == [nil])
+        await final.value
+        #expect(pasted == ["Final"])
+        reply.resume()
+        await draft.value
+        #expect(displayed == [nil])
+        #expect(pasted == ["Final"])
+        let sent = StubURLProtocol.requests
+        let paths = sent.map { $0.url?.path }
+        try #require(paths == ["/health", "/transcribe", "/health", "/transcribe"])
+        let previewBody = try StubURLProtocol.audioBody(sent[1])
+        let windowBytes = 44 + 30 * 16_000 * 2
+        #expect(previewBody.count == windowBytes)
+        let body = try StubURLProtocol.audioBody(sent[3])
+        let expected = try WavEncoder.encode(samples: samples)
+        #expect(body == expected)
+        #expect(sent[3].timeoutInterval >= 0.25 * (180 + 30))
+        #expect(sent[3].timeoutInterval == 55)
+        #expect(sent[1].timeoutInterval == 30)
+    }
+
+    @Test func longPreviewSendsOnlyLastWindow() async throws {
+        let client = makeClient([
+            (200, Data(#"{"state":"ready"}"#.utf8)),
+            (200, Data(#"{"text":"draft"}"#.utf8)),
+        ])
+        let tail = [Int16](repeating: 2, count: 30 * 16_000)
+        let samples = [Int16](repeating: 1, count: 150 * 16_000) + tail
+        let expected = try WavEncoder.encode(samples: tail)
+        let draft = await client.preview(samples: samples, language: .auto)
+        #expect(draft == "draft")
+        let request = try #require(StubURLProtocol.requests.last)
+        let body = try StubURLProtocol.audioBody(request)
+        #expect(body.count == expected.count, "sent \(body.count) bytes instead of \(expected.count)")
+        #expect(body == expected)
     }
 
     @Test func previewSkipsSleepingServerThenAcceptsReadyWithoutFlag() async {

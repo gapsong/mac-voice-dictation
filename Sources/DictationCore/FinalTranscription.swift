@@ -1,0 +1,36 @@
+import Foundation
+
+/// End the preview synchronously. Only the full recording's result can reach
+/// the insertion callback, even when a cancelled draft returns successfully.
+@MainActor
+public enum FinalTranscription {
+    @discardableResult
+    public static func start(
+        preview: LivePreviewScheduler?, samples: [Int16],
+        client: WhisperClient, language: WhisperLanguage,
+        encode: @escaping @Sendable ([Int16]) throws -> Data = { try WavEncoder.encode(samples: $0) },
+        status: @escaping (AppStatus) -> Void,
+        insert: @escaping (String) -> Void,
+        failure: @escaping (Error) -> Void
+    ) -> Task<Void, Never> {
+        preview?.stop()
+        status(.transcribing)
+        return Task {
+            do {
+                let wav = try await Task.detached(priority: .userInitiated) { try encode(samples) }.value
+                var warming = false
+                // Keep the existing bounded warm-up gate. If it expires, the
+                // final attempt still has the normal 500/503 retry budget.
+                await client.waitUntilReady {
+                    warming = true
+                    status(.warmingUp)
+                }
+                if warming { status(.transcribing) }
+                let result = try await client.transcribe(wavData: wav, language: language)
+                insert(result.text)
+            } catch {
+                failure(error)
+            }
+        }
+    }
+}

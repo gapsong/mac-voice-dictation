@@ -105,7 +105,7 @@ The app is small, but a few problems in it are not:
 2. **Recording.**
    A small overlay at the bottom of the screen shows a pulsing red dot and a [live preview](#live-preview) in blue as you speak.
 3. **Key up.**
-   The draft disappears. The complete recording goes to whisper-service as a 16 kHz mono WAV for the final transcription.
+   The draft disappears and the overlay switches to “Transcribing…”. The complete recording goes to whisper-service as a 16 kHz mono WAV for the final transcription.
 4. **Filter.**
    On silence, Whisper likes to answer with subtitle boilerplate such as "Untertitelung des ZDF, 2020".
    The app drops those and shows "No speech detected" instead of pasting junk.
@@ -171,8 +171,8 @@ Choose how often to refresh it (1, 1.25, 1.5, 2 or 3 seconds; default 1.25).
 Words can change as you speak. Only the final text is pasted, once, on release.
 Short holds, a warming model or a failed preview may leave the overlay showing just “Recording…”.
 
-Each update sends the audio so far to your configured server (local by default), even if you later cancel.
-Only one preview runs at a time, but long holds still increase server and GPU load.
+Each update sends at most the last 30 seconds to your configured server (local by default), even if you later cancel.
+Only one preview runs at a time. A draft can roll past earlier words, but the final transcript uses the entire recording.
 Choose a longer interval to reduce load. Switch it off to send audio only on release.
 
 ## Hotkeys on external keyboards

@@ -72,6 +72,15 @@ private func ascii(_ data: Data, _ offset: Int, _ length: Int) -> String {
         }
     }
 
+    @Test func pcmMatchesEveryInt16BitPattern() throws {
+        let samples = Array(Int16.min...Int16.max)
+        let wav = try WavEncoder.encode(samples: samples)
+        let expected = samples.flatMap { sample in
+            [UInt8(truncatingIfNeeded: sample), UInt8(truncatingIfNeeded: sample >> 8)]
+        }
+        #expect(wav.dropFirst(44).elementsEqual(expected))
+    }
+
     @Test func customSampleRateIsHonored() throws {
         let data = try WavEncoder.encode(samples: [1, 2, 3], sampleRate: 48_000)
         #expect(readU32(data, 24) == 48_000)

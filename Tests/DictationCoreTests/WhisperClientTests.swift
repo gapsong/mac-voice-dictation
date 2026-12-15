@@ -2,6 +2,29 @@ import Testing
 import Foundation
 @testable import DictationCore
 
+@Suite struct WhisperReadinessTests {
+    @Test func slowHealthProbeConsumesTheDeadline() async {
+        var instant = ContinuousClock.now
+        var probes = 0
+        let ready = await WhisperClient.pollReady(until: instant + .seconds(0.05), pollInterval: 0.01, now: { instant }) {
+            probes += 1
+            instant += .seconds(1)
+            return probes > 1
+        }
+        #expect(!ready)
+        #expect(probes == 1)
+    }
+
+    @Test func readyReplyAfterDeadlineIsTooLate() async {
+        var instant = ContinuousClock.now
+        let ready = await WhisperClient.pollReady(until: instant + .seconds(1), pollInterval: 0.1, now: { instant }) {
+            instant += .seconds(2)
+            return true
+        }
+        #expect(!ready)
+    }
+}
+
 @Suite struct WhisperRequestFactoryTests {
 
     private let baseURL = URL(string: "https://whisper.example.com:9443")!
@@ -32,6 +55,18 @@ import Foundation
         #expect(request.value(forHTTPHeaderField: "Content-Type") == "audio/wav")
         #expect(request.value(forHTTPHeaderField: "X-Language") == "de")
         #expect(request.httpBody == wav)
+    }
+
+    @Test func transcriptionBudgetCoversOnePendingPreviewAndScalesBeyondThreeMinutes() {
+        func budget(_ seconds: Int) -> TimeInterval {
+            let wav = Data(count: 44 + seconds * 16_000 * 2)
+            return WhisperRequestFactory.transcribeRequest(
+                baseURL: baseURL, wavData: wav, language: .auto
+            ).timeoutInterval
+        }
+        #expect(budget(30) == 30)
+        #expect(budget(180) >= 0.25 * (180 + 30))
+        #expect(budget(300) > budget(180))
     }
 
     @Test func transcribeLanguageHeaderVaries() {

@@ -7,7 +7,7 @@ import DictationCore
 /// The engine's input tap delivers float samples at the hardware sample rate
 /// (typically 44.1/48 kHz). An `AVAudioConverter` down-mixes and resamples each
 /// tap buffer to 16 kHz mono Int16, accumulating the result so `stop()` can
-/// hand back a finished WAV.
+/// hand back the complete PCM buffer.
 final class AudioCapture {
 
     enum CaptureError: Error {
@@ -63,24 +63,20 @@ final class AudioCapture {
     /// Copy on the caller's thread, not via a copy-on-write allocation on
     /// the next audio tap. WAV encoding and network I/O happen outside the lock.
     func snapshot() -> [Int16] {
-        lock.withLock { accumulated.withUnsafeBufferPointer { Array($0) } }
+        lock.withLock { WhisperClient.previewSnapshot(accumulated) }
     }
 
-    /// Stops capture and returns the recorded utterance as a 16 kHz mono WAV,
-    /// or `nil` if nothing usable was captured.
-    func stop() -> Data? {
-        guard isRecording else { return nil }
+    /// Transfer the buffer under the tap lock; encoding belongs to the final task.
+    func stop() -> [Int16] {
+        guard isRecording else { return [] }
         isRecording = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
 
-        lock.lock()
-        let samples = accumulated
-        accumulated.removeAll(keepingCapacity: false)
-        lock.unlock()
-
-        guard !samples.isEmpty else { return nil }
-        return try? WavEncoder.encode(samples: samples)
+        return lock.withLock {
+            defer { accumulated = [] }
+            return accumulated
+        }
     }
 
     // MARK: - Conversion
