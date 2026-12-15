@@ -24,15 +24,46 @@ fi
 Scripts/build-app.sh
 
 echo "==> installing to $INSTALLED"
-# Quit a running copy first, so the new build is the one that starts.
+# Stage on the destination volume so both moves below are renames.
+stage=$(mktemp -d "$(dirname "$INSTALLED")/.$APP_NAME.XXXXXX")
+replacement="$stage/$APP_NAME.app"
+previous="$stage/previous.app"
+swapped=false
+cleanup() {
+  if [[ $swapped == false && ( -e "$previous" || -L "$previous" ) ]]; then
+    if [[ -e "$INSTALLED" || -L "$INSTALLED" ]] || ! mv "$previous" "$INSTALLED"; then
+      echo "error: restore the previous app manually from $previous" >&2
+      return 1
+    fi
+  fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
+ditto "build/$APP_NAME.app" "$replacement"
+codesign --verify --deep --strict "$replacement"
+
+# Don't disturb the running copy until its replacement is ready.
 osascript -e "quit app \"$APP_NAME\"" >/dev/null 2>&1 || true
-for _ in $(seq 1 25); do
-  pgrep -f "$INSTALLED/Contents/MacOS/$APP_NAME" >/dev/null || break
-  sleep 0.2
+for ((attempt = 0; ; attempt++)); do
+  if pgrep -f "$INSTALLED/Contents/MacOS/$APP_NAME" >/dev/null; then
+    if (( attempt == 25 )); then
+      echo "error: $APP_NAME is still running; quit it and try again" >&2
+      exit 1
+    fi
+    sleep 0.2
+  elif [[ $? == 1 ]]; then
+    break # No matching process.
+  else
+    echo "error: could not check whether $APP_NAME is running" >&2
+    exit 1
+  fi
 done
-rm -rf "$INSTALLED"
-ditto "build/$APP_NAME.app" "$INSTALLED"
-codesign --verify --deep --strict "$INSTALLED"
+
+if [[ -e "$INSTALLED" || -L "$INSTALLED" ]]; then
+  mv "$INSTALLED" "$previous"
+fi
+mv "$replacement" "$INSTALLED"
+swapped=true
 open "$INSTALLED"
 echo "==> started (look for the microphone icon in the menu bar)"
 
