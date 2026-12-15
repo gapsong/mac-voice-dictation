@@ -30,6 +30,14 @@ Speech is transcribed by Whisper `large-v3-turbo` on your Mac's own GPU, through
 It takes about 0.2 s for a sentence, works offline, and your voice never leaves the Mac.
 A small native Swift menu-bar app: no Electron, no account, no cloud, no subscription.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/live-preview-dark.gif">
+    <img alt="The recording overlay corrects ‘whether’ to ‘weather’ and clears the draft on key release." src="docs/media/live-preview.gif" width="720">
+  </picture><br>
+  <em>Live preview: words stream in as you speak; corrected words flash and fade.</em>
+</p>
+
 > [!NOTE]
 > **Vibe coded with Claude Code - and engineered like a real product.**
 > The author sets the direction, the design and the quality bar; AI coding agents (Claude Code) write the code, the scripts, the tests and these docs.
