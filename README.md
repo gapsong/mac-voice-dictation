@@ -169,7 +169,9 @@ Settings are kept across restarts and updates.
 
 In the status window, **Live preview** is on by default, including after an update.
 Choose how often to refresh it (1, 1.25, 1.5, 2 or 3 seconds; default 1.25).
-Words can change as you speak. Only the final text is pasted, once, on release.
+New words fade in one by one in blue. When Whisper corrects a word, a soft highlight behind it fades away.
+With **Reduce Motion** enabled in macOS, each draft appears immediately and corrections stay marked until the next draft.
+Only the final text is pasted, once, on release.
 Short holds, a warming model or a failed preview may leave the overlay showing just “Recording…”.
 
 Each update sends at most the last 30 seconds to your configured server (local by default), even if you later cancel.

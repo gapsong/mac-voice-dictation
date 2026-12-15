@@ -50,7 +50,12 @@ While recording, a separate clock ticks every 1.25 s by default. Busy ticks are 
 Each eligible tick copies at most the latest 30 seconds of PCM under the tap lock without draining the recording. Drafts require at least 0.8 s of audio.
 `WhisperClient.preview` checks readiness, encodes the snapshot outside the lock and makes one `/transcribe` attempt.
 The same silence filter applies, but failures leave the last good draft alone. Only the HUD receives drafts, never the clipboard or `AppStatus`.
-The HUD measures a wrapped suffix in a separate cell, sets the visible text once and reserves the tallest draft height until the preview clears.
+The HUD measures the newest words that fit in 88 points in a separate cell. It reserves the tallest draft height until the preview clears.
+
+`PreviewReveal` aligns that suffix with the words already visible, ignoring the leading truncation marker. Matching words keep their timing even when older words scroll away.
+New words start 75 ms apart or faster so the last 180 ms fade finishes within 600 ms. Replacements, including case and punctuation edits, get a 700 ms highlight.
+The HUD lays out the full draft up front and changes only attributed colours on a single display link (60 Hz timer on macOS 13). It stops when idle or cleared.
+Reduce Motion skips the clock and shows a static correction highlight for one draft.
 
 Release or cancellation clears the draft and cancels both tasks. Each request's cancellation flag identifies a superseded generation even if the server replies late.
 On committed release, `FinalTranscription` switches to “Transcribing…” synchronously and encodes the complete PCM buffer off the main thread. It never waits for a draft.
@@ -184,7 +189,7 @@ Before a release, check them by hand on a real Mac:
 3. `curl http://127.0.0.1:9876/health` answers, and "Check Server" shows `sleeping` or `ready`.
 4. Click into a text field, hold fn/Globe, speak, release: the text is pasted.
 5. While you hold the key, the "Recording" overlay shows at the bottom of the screen, then "Transcribing" and "Inserting", then it fades out.
-   With Live preview on, speak for several seconds: blue drafts should wrap, keeping the latest words visible. Focus, clipboard and document must stay unchanged until release. Expect one final paste, even if a draft was in flight.
+   With Live preview on, speak for several seconds: blue words should appear in sequence and corrections briefly light up. Check that wrapping keeps the latest words visible without the panel shrinking. Repeat with Reduce Motion on: no stagger or fading text. Focus, clipboard and document must stay unchanged until release. Expect one final paste, even if a draft was in flight.
    Re-arm hotkeys mid-hold: the draft must clear without pasting. Start another hold and check that no stale text reappears.
    Disable Live preview and confirm the status-only HUD and normal final paste.
 6. Copy something, dictate, then press Cmd+V: your original clipboard is back.

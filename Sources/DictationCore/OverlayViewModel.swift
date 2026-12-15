@@ -68,10 +68,12 @@ public enum OverlayViewModel {
         max(previous, measured)
     }
 
+    static let previewCharacterLimit = 320
+
     /// Keep the newest words visible. Bound work for long dictations and
     /// cut by grapheme if the last token alone is wider than the whole HUD.
     public static func previewTail(_ text: String, fits: (String) -> Bool) -> String {
-        let tail = text.suffix(320)
+        let tail = text.suffix(previewCharacterLimit)
         if tail.startIndex == text.startIndex, fits(text) { return text }
 
         // Binary search keeps AppKit measurement cheap even for unbroken text.
