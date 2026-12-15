@@ -1,15 +1,8 @@
 import Foundation
 
-/// Persists `AppConfig`. Abstracted so tests can drive it against an isolated
-/// `UserDefaults` suite instead of the real app domain.
-public protocol ConfigStore: AnyObject {
-    func load() -> AppConfig
-    func save(_ config: AppConfig)
-}
-
 /// `UserDefaults`-backed store. The whole config is serialized as one JSON blob
 /// under a single key, which keeps migrations simple and load/save atomic.
-public final class UserDefaultsConfigStore: ConfigStore {
+public final class UserDefaultsConfigStore {
 
     private let defaults: UserDefaults
     private let key: String

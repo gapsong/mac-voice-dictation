@@ -38,9 +38,6 @@ final class HotkeyMonitor {
         self.debounce = debounce
     }
 
-    /// Whether the tap is currently installed.
-    private(set) var isRunning = false
-
     /// Installs the event tap. Returns false if Accessibility is not granted
     /// (the caller then surfaces a permission prompt).
     @discardableResult
@@ -77,7 +74,6 @@ final class HotkeyMonitor {
 
         self.eventTap = tap
         self.runLoopSource = source
-        self.isRunning = true
         return true
     }
 
@@ -90,7 +86,6 @@ final class HotkeyMonitor {
         }
         eventTap = nil
         runLoopSource = nil
-        isRunning = false
         resolver.reset()
     }
 

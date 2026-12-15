@@ -29,9 +29,14 @@ write `hotkeys` instead of `hotkey`.
 - key codes to distinguish left and right Option, right Command and right Control;
 - `keyDown` and `keyUp` for F13–F19.
 
-The first trigger owns the hold. Repeated presses don’t start nested recordings.
+The first trigger owns the hold. A second key pressed during recording can’t end it
+or take over when the owner is released. It needs a fresh press to start another hold.
 Changing the armed keys cancels the hold because the old release may never arrive.
 Recording starts on press. A release before 80 ms counts as a tap and skips transcription.
+
+If macOS disables the event tap, the monitor re-enables it before sampling the physical
+keys. Recording continues if the owner is still down. Otherwise the monitor reports
+the missed key-up as `tap_disabled_release` and applies the same 80 ms threshold.
 
 For a missing key, quit the app first. Run the installed binary in the foreground:
 
@@ -101,9 +106,11 @@ transport. Three minutes of audio gets 55 s per attempt, not a total time limit.
 
 Draft and final replies pass through `SilenceArtifactFilter.matchingPattern`. It replaces
 non-alphanumeric characters with spaces, lowercases the text and collapses whitespace.
-Empty results and anchored patterns such as “Thanks for watching!” count as no speech.
-This is a heuristic: even a spoken “music” matches a sound cue. A rejected final
-shows “No speech detected”; a rejected draft never replaces the last good one.
+Empty results and whole phrases like “Thanks for watching!” count as no speech.
+Sound cues also need a bracket, parenthesis or musical note in the original text:
+“[music]” is rejected, but “music” passes. Credit patterns match short, complete lines
+like “Subtitles by Sam Lee”, not continuations like “Subtitles by Sam Lee need editing”.
+A rejected final shows “No speech detected”; a rejected draft leaves the last good one in place.
 
 ## The overlay must never take focus
 
@@ -150,13 +157,15 @@ logger, not the dictation status.
 An ad-hoc rebuild can reset permissions. The bundle script instead reuses
 `VoiceDictation Self-Signed` in `~/Library/Keychains/voicedictation-signing.keychain-db`.
 A dedicated keychain lets the script set key access without the login password. It
-tries to add the signing keychain to the existing search list. Lookup omits `-v`
-so an untrusted self-signed identity is visible. Signing by hash avoids ambiguous names.
+adds the keychain to the user’s search list if missing, preserving path boundaries
+and order. Lookup omits `-v` so an untrusted self-signed identity is visible.
+Signing by hash avoids ambiguous names.
 
 PKCS#12 export uses a nonempty transport password and tries `-legacy` first for import
 compatibility. It retries without that flag for tools that don’t support it. If the
-identity is unavailable, the script warns and selects ad-hoc signing. A failed
-`codesign` also warns. The installer checks the signature before launch.
+identity can’t be created or imported, the script warns and selects ad-hoc signing.
+A failed search-list read or update, or a failed `codesign` with either identity,
+stops the build.
 
 ## Tests
 

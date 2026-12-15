@@ -25,21 +25,6 @@ import Foundation
         #expect(tail == "… 👨‍👩‍👧‍👦Ende")
     }
 
-    // MARK: - Visibility
-
-    @Test func idleIsNotVisible() {
-        #expect(OverlayViewModel.isVisible(for: .idle) == false)
-    }
-
-    @Test func activeAndAttentionStatesAreVisible() {
-        #expect(OverlayViewModel.isVisible(for: .recording))
-        #expect(OverlayViewModel.isVisible(for: .warmingUp))
-        #expect(OverlayViewModel.isVisible(for: .transcribing))
-        #expect(OverlayViewModel.isVisible(for: .inserting))
-        #expect(OverlayViewModel.isVisible(for: .error("x")))
-        #expect(OverlayViewModel.isVisible(for: .needsPermission("Microphone")))
-    }
-
     // MARK: - Presentation mapping
 
     @Test func idleHasNoPresentation() {

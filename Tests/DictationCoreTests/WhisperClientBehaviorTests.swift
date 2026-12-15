@@ -52,7 +52,7 @@ final class StubURLProtocol: URLProtocol {
     override func stopLoading() {}
 
     // URLSession can replace the original body with a stream.
-    static func audioBody(_ request: URLRequest) throws -> Data {
+    static func requestBody(_ request: URLRequest) throws -> Data {
         if let data = request.httpBody { return data }
         let stream = try #require(request.httpBodyStream)
         stream.open()
@@ -175,10 +175,10 @@ struct WhisperClientBehaviorTests {
         let sent = StubURLProtocol.requests
         let paths = sent.map { $0.url?.path }
         try #require(paths == ["/health", "/transcribe", "/health", "/transcribe"])
-        let previewBody = try StubURLProtocol.audioBody(sent[1])
+        let previewBody = try StubURLProtocol.requestBody(sent[1])
         let windowBytes = 44 + 30 * 16_000 * 2
         #expect(previewBody.count == windowBytes)
-        let body = try StubURLProtocol.audioBody(sent[3])
+        let body = try StubURLProtocol.requestBody(sent[3])
         let expected = try WavEncoder.encode(samples: samples)
         #expect(body == expected)
         #expect(sent[3].timeoutInterval >= 0.25 * (180 + 30))
@@ -197,7 +197,7 @@ struct WhisperClientBehaviorTests {
         let draft = await client.preview(samples: samples, language: .auto)
         #expect(draft == "draft")
         let request = try #require(StubURLProtocol.requests.last)
-        let body = try StubURLProtocol.audioBody(request)
+        let body = try StubURLProtocol.requestBody(request)
         #expect(body.count == expected.count, "sent \(body.count) bytes instead of \(expected.count)")
         #expect(body == expected)
     }
@@ -258,15 +258,14 @@ struct WhisperClientBehaviorTests {
         }
     }
 
-    @Test func transcribeRetriesOnceWhenNotReady() async throws {
-        // First 503 (not ready), then success on the retry.
+    @Test func transcribeSucceedsOnFourthAttempt() async throws {
         let client = makeClient([
-            (503, Data()),
+            (503, Data()), (503, Data()), (503, Data()),
             (200, Data(#"{"text":"ok","language":"en","ms":2}"#.utf8)),
         ])
         let result = try await client.transcribe(wavData: Data(), language: .en)
         #expect(result.text == "ok")
-        #expect(StubURLProtocol.requestCount == 2)
+        #expect(StubURLProtocol.requestCount == 4)
     }
 
     @Test func transcribeRetriesOn500ThenSucceeds() async throws {
@@ -289,7 +288,7 @@ struct WhisperClientBehaviorTests {
         await #expect(throws: WhisperError.notReady) {
             _ = try await client.transcribe(wavData: Data(), language: .en)
         }
-        #expect(StubURLProtocol.requestCount == WhisperClient.maxTranscribeAttempts)
+        #expect(StubURLProtocol.requestCount == 4)
     }
 
     @Test func waitUntilReadyReturnsTrueAfterNPolls() async {
@@ -340,14 +339,24 @@ struct WhisperClientBehaviorTests {
     }
 
     @Test func dictionaryFetchAndSaveRoundTrip() async throws {
-        let body = Data(#"{"words":["Supabase"],"replacements":{"Super base":"Supabase"}}"#.utf8)
-        let client = makeClient([(200, body), (200, body)])
+        let client = makeClient([
+            (200, Data(#"{"words":["north"],"replacements":{"sea":"see"}}"#.utf8)),
+            (200, Data(#"{"words":["North","South"],"replacements":{"sea":"see"}}"#.utf8)),
+        ])
+        var edited = try await client.fetchDictionary()
+        #expect(edited == WhisperDictionary(words: ["north"], replacements: ["sea": "see"]))
+        edited.words.append("south")
+        let saved = try await client.saveDictionary(edited)
+        #expect(saved == WhisperDictionary(words: ["North", "South"], replacements: ["sea": "see"]))
 
-        let fetched = try await client.fetchDictionary()
-        #expect(fetched == WhisperDictionary(words: ["Supabase"], replacements: ["Super base": "Supabase"]))
-
-        let saved = try await client.saveDictionary(fetched)
-        #expect(saved == fetched)
+        let requests = StubURLProtocol.requests
+        try #require(requests.count == 2)
+        #expect(requests.map(\.httpMethod) == ["GET", "PUT"])
+        let endpoint = baseURL.appendingPathComponent("dictionary")
+        #expect(requests.map(\.url) == [endpoint, endpoint])
+        #expect(requests[1].value(forHTTPHeaderField: "Content-Type") == "application/json")
+        let body = try StubURLProtocol.requestBody(requests[1])
+        #expect(try JSONDecoder().decode(WhisperDictionary.self, from: body) == edited)
     }
 
     @Test func dictionary404SurfacesHttpStatus() async {

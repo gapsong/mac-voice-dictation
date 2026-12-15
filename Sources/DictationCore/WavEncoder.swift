@@ -13,26 +13,12 @@ public enum WavEncoder {
         case tooManySamples
     }
 
-    /// Default capture format required by the whisper contract.
     public static let defaultSampleRate: UInt32 = 16_000
-    public static let defaultChannels: UInt16 = 1
-    public static let defaultBitsPerSample: UInt16 = 16
 
-    /// Wraps mono 16-bit PCM samples in a canonical WAV file.
-    ///
-    /// - Parameters:
-    ///   - samples: Interleaved 16-bit PCM samples. For mono this is simply the
-    ///     sample stream in capture order.
-    ///   - sampleRate: Samples per second (default 16 kHz).
-    ///   - channels: Channel count (default 1 / mono).
-    /// - Returns: A `Data` blob containing a complete `.wav` file.
-    public static func encode(
-        samples: [Int16],
-        sampleRate: UInt32 = defaultSampleRate,
-        channels: UInt16 = defaultChannels
-    ) throws -> Data {
-        let bitsPerSample = defaultBitsPerSample
-        let bytesPerSample = Int(bitsPerSample / 8)
+    public static func encode(samples: [Int16]) throws -> Data {
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let bytesPerSample = MemoryLayout<Int16>.size
         let dataByteCount = samples.count * bytesPerSample
 
         // WAV size fields are unsigned 32-bit; guard against overflow rather
@@ -42,7 +28,7 @@ public enum WavEncoder {
             throw WavError.tooManySamples
         }
 
-        let byteRate = sampleRate * UInt32(channels) * UInt32(bytesPerSample)
+        let byteRate = defaultSampleRate * UInt32(channels) * UInt32(bytesPerSample)
         let blockAlign = channels * UInt16(bytesPerSample)
 
         var data = Data(capacity: 44 + dataByteCount)
@@ -57,7 +43,7 @@ public enum WavEncoder {
         data.append(littleEndian: UInt32(16))          // Subchunk1Size (PCM)
         data.append(littleEndian: UInt16(1))           // AudioFormat = PCM
         data.append(littleEndian: channels)
-        data.append(littleEndian: sampleRate)
+        data.append(littleEndian: defaultSampleRate)
         data.append(littleEndian: byteRate)
         data.append(littleEndian: blockAlign)
         data.append(littleEndian: bitsPerSample)

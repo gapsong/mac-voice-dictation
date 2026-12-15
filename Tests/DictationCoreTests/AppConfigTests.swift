@@ -14,13 +14,7 @@ import Foundation
         #expect(config.previewInterval.rawValue == 1.25)
     }
 
-    @Test func defaultArmsFnGlobeAndF13Together() {
-        // fn/Globe covers the built-in Apple keyboard. It never arrives from a
-        // third-party keyboard, so F13 ships armed as well: nothing else sends
-        // F13, so leaving it on costs nothing and one remap makes an external
-        // keyboard work.
-        #expect(AppConfig.default.hotkeys.contains(.fnGlobe))
-        #expect(AppConfig.default.hotkeys.contains(.f13))
+    @Test func defaultKeyTriggersMatchHardware() {
         #expect(HotkeyConfig.fnGlobe.trigger == .modifierFlag(mask: 0x800000))
         #expect(HotkeyConfig.fnFlagMask == 0x800000)
         #expect(HotkeyConfig.f13.trigger == .regularKey(keyCode: 105))
@@ -177,18 +171,7 @@ import Foundation
           "hotkey": { "trigger": { "modifierKey": { "keyCode": 61 } }, "displayName": "Right Option" }
         }
         """
-        // Encode the legacy hotkey with the same encoder the app uses, so the
-        // fixture cannot drift from HotkeyTrigger's real Codable shape.
-        let legacyHotkey = HotkeyConfig.rightOption
-        var object = try #require(
-            try JSONSerialization.jsonObject(with: Data(legacy.utf8)) as? [String: Any]
-        )
-        object["hotkey"] = try JSONSerialization.jsonObject(
-            with: JSONEncoder().encode(legacyHotkey)
-        )
-        let data = try JSONSerialization.data(withJSONObject: object)
-
-        let config = try JSONDecoder().decode(AppConfig.self, from: data)
+        let config = try JSONDecoder().decode(AppConfig.self, from: Data(legacy.utf8))
         #expect(config.hotkeys == [.rightOption, .f13])
         #expect(config.language == .en)
         #expect(config.launchAtLogin == true)

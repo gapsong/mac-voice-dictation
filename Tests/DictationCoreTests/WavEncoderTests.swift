@@ -81,12 +81,6 @@ private func ascii(_ data: Data, _ offset: Int, _ length: Int) -> String {
         #expect(wav.dropFirst(44).elementsEqual(expected))
     }
 
-    @Test func customSampleRateIsHonored() throws {
-        let data = try WavEncoder.encode(samples: [1, 2, 3], sampleRate: 48_000)
-        #expect(readU32(data, 24) == 48_000)
-        #expect(readU32(data, 28) == 96_000) // 48000 * 1 * 2
-    }
-
     @Test func emptySamplesProduceHeaderOnly() throws {
         let data = try WavEncoder.encode(samples: [])
         #expect(data.count == 44)

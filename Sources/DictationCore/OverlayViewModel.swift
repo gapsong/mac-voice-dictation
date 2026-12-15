@@ -34,13 +34,6 @@ public enum OverlayViewModel {
         }
     }
 
-    /// Whether the overlay should be on-screen for a given status. Idle is the
-    /// only state that hides it (after `idleHideDelay`); every active or
-    /// attention state keeps it visible.
-    public static func isVisible(for status: AppStatus) -> Bool {
-        status != .idle
-    }
-
     /// How the overlay should render for a given status. Returns `nil` for
     /// `.idle`, which has no visible presentation of its own (the panel fades
     /// out instead of rendering an idle frame).
