@@ -38,10 +38,22 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
 
     public var heldHotkey: HotkeyConfig? { hotkeys.first { $0.trigger == heldTrigger } }
 
+    // A key can be down without owning the recording, even across a re-arm.
+    private var down: Set<HotkeyTrigger> = []
     private var hotkeys: [HotkeyConfig]
+    private var flagMasks: Set<UInt64> = []
 
     public init(hotkeys: [HotkeyConfig]) {
         self.hotkeys = hotkeys
+        trackFlags()
+    }
+
+    private mutating func trackFlags() {
+        // Observe fn even when unarmed: enabling it while held isn't a press.
+        flagMasks = [HotkeyConfig.fnFlagMask]
+        for key in hotkeys {
+            if case let .modifierFlag(mask) = key.trigger { flagMasks.insert(mask) }
+        }
     }
 
     /// Swap the armed set. Returns true when a hold in progress was abandoned:
@@ -49,53 +61,56 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
     /// arrive and the recording would hang open.
     public mutating func update(hotkeys: [HotkeyConfig]) -> Bool {
         self.hotkeys = hotkeys
+        trackFlags()
         guard heldTrigger != nil else { return false }
         heldTrigger = nil
         return true
     }
 
-    /// Abandon any hold, e.g. when the event tap is torn down.
-    public mutating func reset() {
+    /// Abandon a hold immediately when event delivery stops.
+    @discardableResult
+    public mutating func reset() -> Bool {
+        let cancelled = heldTrigger != nil
         heldTrigger = nil
+        down.removeAll()
+        return cancelled
+    }
+
+    /// Just before enabling the tap, suppress keys already physically down
+    /// until their release. A missed key-up must not invert the next press.
+    public mutating func synchronize(isDown: (HotkeyTrigger) -> Bool) {
+        down = Set((HotkeyConfig.presets + hotkeys).map(\.trigger).filter(isDown))
     }
 
     public mutating func resolve(_ event: Event) -> Outcome {
+        let previous = down
+        switch event {
+        case let .flagsChanged(flags, code):
+            // Track side keys even while unarmed. Their sibling shares the
+            // aggregate flag, so only events for this key code flip its state.
+            let side = HotkeyTrigger.modifierKey(keyCode: code)
+            if !down.insert(side).inserted { down.remove(side) }
+            for mask in flagMasks {
+                if flags & mask == 0 { down.remove(.modifierFlag(mask: mask)) }
+                else { down.insert(.modifierFlag(mask: mask)) }
+            }
+        case let .keyDown(code):
+            let key = HotkeyTrigger.regularKey(keyCode: code)
+            guard hotkeys.contains(where: { $0.trigger == key }) else { return .ignored }
+            down.insert(key)
+        case let .keyUp(code):
+            down.remove(.regularKey(keyCode: code))
+        }
+
         if let held = heldTrigger {
-            guard edge(for: held, event: event) == .release else { return .ignored }
+            guard !down.contains(held) else { return .ignored }
             heldTrigger = nil
             return .ended
         }
-
-        for hotkey in hotkeys where edge(for: hotkey.trigger, event: event) == .press {
-            heldTrigger = hotkey.trigger
+        for key in hotkeys where down.contains(key.trigger) && !previous.contains(key.trigger) {
+            heldTrigger = key.trigger
             return .began
         }
         return .ignored
-    }
-
-    // MARK: - Per-trigger edge detection
-
-    private enum Edge { case press, release, none }
-
-    private func edge(for trigger: HotkeyTrigger, event: Event) -> Edge {
-        switch (trigger, event) {
-        case let (.modifierFlag(mask), .flagsChanged(flags, _)):
-            // The flag itself is the key's state, so read it rather than
-            // alternating - that keeps unrelated flag traffic from ending a hold.
-            return (flags & mask) != 0 ? .press : .release
-
-        case let (.modifierKey(code), .flagsChanged(_, keyCode)) where keyCode == code:
-            // No per-side flag bit exists, so alternate on the key code.
-            return heldTrigger == trigger ? .release : .press
-
-        case let (.regularKey(code), .keyDown(keyCode)) where keyCode == code:
-            return .press
-
-        case let (.regularKey(code), .keyUp(keyCode)) where keyCode == code:
-            return .release
-
-        default:
-            return .none
-        }
     }
 }

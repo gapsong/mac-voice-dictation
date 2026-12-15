@@ -19,7 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A second bundle (e.g. a development build) must not arm a second tap.
         let store = UserDefaultsConfigStore()
-        let holdLog = HoldLog(enabled: store.load().keepLocalLog)
+        let config = store.load()
+        let holdLog = HoldLog(enabled: config.keepLocalLog)
         let others = Bundle.main.bundleIdentifier.map { id in
             NSRunningApplication.runningApplications(withBundleIdentifier: id)
                 .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }
@@ -37,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         installEditMenu()
 
-        controller = DictationController(store: store, holdLog: holdLog)
+        controller = DictationController(store: store, config: config, holdLog: holdLog)
 
         hotkeyMonitor = HotkeyMonitor(hotkeys: controller.config.hotkeys)
         hotkeyMonitor.onPressStart = { [weak self] key, start in
@@ -73,7 +74,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         // Keep the persisted launch-at-login preference in sync with the OS.
-        _ = LaunchAtLogin.set(controller.config.launchAtLogin)
+        if store.loadFailed {
+            let alert = NSAlert()
+            alert.messageText = "Could not read saved settings"
+            alert.informativeText = "Local logging and live preview are off. Review your settings before dictating."
+            alert.runModal()
+        } else {
+            _ = LaunchAtLogin.set(config.launchAtLogin)
+        }
 
         // Window first, then the permission prompts: the system's Accessibility
         // prompt must end up on top of the window, not hidden behind it.
@@ -100,8 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func surfacePresenceOnFirstLaunch() {
         if !Permissions.hasMicrophone || !Permissions.hasAccessibility {
             showSettingsWindow()
-        } else {
-            overlay.showBanner("Voice Dictation is running - hold fn to dictate", duration: 2.0)
+        } else if controller.status == .idle {
+            overlay.showBanner(controller.config.launchHint, duration: 2.0)
         }
     }
 

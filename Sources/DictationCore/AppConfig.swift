@@ -152,13 +152,24 @@ public struct AppConfig: Codable, Equatable, Sendable {
         launchAtLogin: false
     )
 
-    /// Parsed base URL, or `nil` if the stored string is malformed.
-    public var serverBaseURL: URL? {
-        guard let url = URL(string: serverBaseURLString),
-              url.scheme != nil, url.host != nil else {
-            return nil
+    public var serverBaseURL: URL? { Self.serverURL(serverBaseURLString) }
+
+    /// The client appends endpoint paths. Reject non-HTTP destinations and
+    /// ambiguous bases rather than substituting a different server.
+    public static func serverURL(_ value: String) -> URL? {
+        guard let parts = URLComponents(string: value),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = parts.host, !host.isEmpty,
+              parts.query == nil, parts.fragment == nil else { return nil }
+        if parts.rangeOfPort != nil {
+            guard let port = parts.port, (1...65535).contains(port) else { return nil }
         }
-        return url
+        return parts.url
+    }
+
+    public var launchHint: String {
+        guard let key = hotkeys.first else { return "Voice Dictation is running" }
+        return "Voice Dictation is running - hold \(key.displayName) to dictate"
     }
 
     /// Menu label for the armed set: the one name, or a count once there are
@@ -207,10 +218,16 @@ public struct AppConfig: Codable, Equatable, Sendable {
         language = try container.decode(WhisperLanguage.self, forKey: .language)
         launchAtLogin = try container.decode(Bool.self, forKey: .launchAtLogin)
 
-        keepLocalLog = try container.decodeIfPresent(Bool.self, forKey: .keepLocalLog) ?? true
-        livePreview = try container.decodeIfPresent(Bool.self, forKey: .livePreview) ?? true
-        let seconds = try container.decodeIfPresent(Double.self, forKey: .previewInterval)
-        previewInterval = seconds.flatMap(PreviewInterval.init(rawValue:)) ?? .standard
+        // Only absent keys are legacy defaults; explicit nulls are corrupt.
+        keepLocalLog = container.contains(.keepLocalLog) ? try container.decode(Bool.self, forKey: .keepLocalLog) : true
+        livePreview = container.contains(.livePreview) ? try container.decode(Bool.self, forKey: .livePreview) : true
+        do {
+            let seconds = try container.decodeIfPresent(Double.self, forKey: .previewInterval)
+            previewInterval = seconds.flatMap(PreviewInterval.init(rawValue:)) ?? .standard
+        } catch is DecodingError {
+            // An unreadable interval is just as unsupported as an unknown number.
+            previewInterval = .standard
+        }
 
         if let stored = try container.decodeIfPresent([HotkeyConfig].self, forKey: .hotkeys) {
             hotkeys = AppConfig.normalized(stored)

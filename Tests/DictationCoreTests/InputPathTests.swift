@@ -1,0 +1,172 @@
+import Foundation
+import Testing
+@testable import DictationCore
+
+@Suite struct InputPathTests {
+    private let optionDown = HotkeyEdgeResolver.Event.flagsChanged(flags: 0x80140, keyCode: 61)
+    private let optionUp = HotkeyEdgeResolver.Event.flagsChanged(flags: 0x100, keyCode: 61)
+
+    @Test func secondModifierReleaseDoesNotRecord() {
+        var keys = HotkeyEdgeResolver(hotkeys: [.f13, .rightOption])
+        #expect(keys.resolve(.keyDown(keyCode: 105)) == .began)
+        #expect(keys.resolve(optionDown) == .ignored)
+        #expect(keys.resolve(.keyUp(keyCode: 105)) == .ended)
+        #expect(keys.resolve(optionUp) == .ignored)
+        #expect(keys.resolve(optionDown) == .began)
+        #expect(keys.resolve(optionUp) == .ended)
+    }
+
+    @Test func rearmingDoesNotTurnModifierReleaseIntoPress() {
+        var keys = HotkeyEdgeResolver(hotkeys: [.rightOption])
+        #expect(keys.resolve(optionDown) == .began)
+        #expect(keys.update(hotkeys: [.f13, .rightOption]) == true)
+        #expect(keys.resolve(optionUp) == .ignored)
+        #expect(keys.resolve(optionDown) == .began)
+    }
+
+    @Test func heldFnAndRegularRepeatCannotTakeOver() {
+        var keys = HotkeyEdgeResolver(hotkeys: [.fnGlobe, .f13, .rightOption])
+        #expect(keys.resolve(optionDown) == .began)
+        #expect(keys.resolve(.keyDown(keyCode: 105)) == .ignored)
+        #expect(keys.resolve(.flagsChanged(flags: 0x880140, keyCode: 63)) == .ignored)
+        #expect(keys.resolve(.flagsChanged(flags: 0x800100, keyCode: 61)) == .ended)
+        #expect(keys.resolve(.flagsChanged(flags: 0x820100, keyCode: 56)) == .ignored)
+        #expect(keys.resolve(.flagsChanged(flags: 0x100, keyCode: 63)) == .ignored)
+        #expect(keys.resolve(.keyDown(keyCode: 105)) == .ignored)
+        #expect(keys.resolve(.keyUp(keyCode: 105)) == .ignored)
+    }
+
+    @Test func newlyArmedFnAlreadyHeldDoesNotRecordOnShift() {
+        var keys = HotkeyEdgeResolver(hotkeys: [.f13])
+        #expect(keys.resolve(.flagsChanged(flags: 0x800100, keyCode: 63)) == .ignored)
+        #expect(keys.update(hotkeys: [.fnGlobe]) == false)
+        #expect(keys.resolve(.flagsChanged(flags: 0x820100, keyCode: 56)) == .ignored)
+        #expect(keys.resolve(.flagsChanged(flags: 0x20000, keyCode: 63)) == .ignored)
+        #expect(keys.resolve(.flagsChanged(flags: 0x820100, keyCode: 63)) == .began)
+    }
+
+    @Test func malformedIntervalPreservesOptOuts() throws {
+        let data = Data(#"{"serverBaseURLString":"https://example.test","language":"de","launchAtLogin":true,"livePreview":false,"keepLocalLog":false,"previewInterval":"2"}"#.utf8)
+        let config = try JSONDecoder().decode(AppConfig.self, from: data)
+        #expect(config.previewInterval == .standard)
+        #expect(!config.keepLocalLog && !config.livePreview)
+        #expect(config.language == .de && config.launchAtLogin)
+    }
+
+    @Test func brokenSettingsFailClosed() {
+        let name = "InputPathTests.\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = UserDefaultsConfigStore(defaults: defaults)
+        #expect(store.load() == .default)
+        #expect(!store.loadFailed)
+        let nullFlag = Data(#"{"serverBaseURLString":"https://example.test","language":"de","launchAtLogin":false,"keepLocalLog":null}"#.utf8)
+        for value in [Data("{bad".utf8), "not data", nullFlag] as [Any] {
+            defaults.set(value, forKey: "AppConfig")
+            let config = store.load()
+            #expect(store.loadFailed)
+            #expect(!config.keepLocalLog)
+            #expect(!config.livePreview)
+        }
+    }
+
+    @Test(arguments: ["server.example:9876", "file:///tmp", "ftp://example.test", "http://:9876",
+                      "https://example.test:65536", "http://example.test:0", "https://example.test?x=1",
+                      "https://example.test:9999999999999999999999999"])
+    func rejectsInvalidServerBases(address: String) {
+        var config = AppConfig.default
+        config.serverBaseURLString = address
+        #expect(config.serverBaseURL == nil)
+    }
+
+    @Test func tapResetCancelsOnceAndReconcilesPhysicalState() {
+        var keys = HotkeyEdgeResolver(hotkeys: [.rightOption])
+        #expect(keys.resolve(optionDown) == .began)
+        #expect(keys.reset() == true)
+        keys.synchronize { $0 == HotkeyConfig.rightOption.trigger }
+        #expect(keys.heldTrigger == nil)
+        #expect(keys.resolve(optionUp) == .ignored)
+        #expect(keys.reset() == false)
+        #expect(keys.resolve(optionDown) == .began)
+        #expect(keys.reset() == true)
+        keys.synchronize { _ in false } // key-up was missed while the tap was off
+        #expect(keys.resolve(optionDown) == .began)
+    }
+
+    @Test func hintUsesFirstArmedKey() {
+        var config = AppConfig.default
+        config.setHotkey(.fnGlobe, enabled: false)
+        #expect(config.launchHint.hasSuffix("hold F13 to dictate"))
+        config.hotkeys = [.rightOption, .f13]
+        #expect(config.launchHint.hasSuffix("hold Right Option to dictate"))
+    }
+
+    @MainActor private func trace() -> HoldTrace {
+        HoldTrace(hotkey: "F13", baseURL: AppConfig.default.serverBaseURL!) {
+            .init(name: nil, uid: nil)
+        }
+    }
+
+    @Test @MainActor func interruptedAndEmptyCapturesKeepOnlyFailedAudio() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let log = HoldLog(enabled: true, folder: folder)
+        var holds = HoldState()
+        for (samples, stopped) in [([Int16(23), 12], true), ([], false)] {
+            let trace = trace()
+            holds.press(trace, busy: nil)
+            holds.started(client: WhisperClient(baseURL: AppConfig.default.serverBaseURL!))
+            let result = holds.release(committed: true, reason: "key_up", samples: samples, engineStopped: stopped)
+            guard case let .failed(message) = result else { Issue.record("Expected capture error"); return }
+            #expect(!message.isEmpty)
+            #expect(holds.recordingClient == nil)
+            log.submit(holds.pressed)
+            holds.finishPress()
+            await log.flush()
+            let wav = folder.appendingPathComponent("audio/\(trace.record.holdId).wav")
+            #expect(try Data(contentsOf: wav) == WavEncoder.encode(samples: samples))
+        }
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    @Test @MainActor func cancellationAndRejectedPressDoNotReportCaptureErrors() {
+        var holds = HoldState()
+        holds.started(client: WhisperClient(baseURL: AppConfig.default.serverBaseURL!))
+        guard case .discard = holds.release(committed: false, reason: "cancel", samples: [], engineStopped: true)
+        else { Issue.record("A cancellation cannot be a capture failure"); return }
+        guard case .discard = holds.release(committed: true, reason: "key_up", samples: [])
+        else { Issue.record("No capture was started"); return }
+    }
+
+    @Test @MainActor func busyPressNeverGetsPreviousInsertion() {
+        let first = trace(), busy = trace()
+        var holds = HoldState()
+        holds.press(first, busy: nil)
+        holds.started(client: WhisperClient(baseURL: AppConfig.default.serverBaseURL!))
+        _ = holds.release(committed: true, reason: "key_up", samples: [1])
+        holds.press(busy, busy: .transcribing)
+        holds.status(.inserting)
+        holds.status(.idle)
+        holds.finishProcessing()
+        #expect(first.record.timeline.map(\.status) == [AppStatus.inserting.menuText, AppStatus.idle.menuText])
+        #expect(busy.record.input.captureStartError == "Busy: " + AppStatus.transcribing.menuText)
+        #expect(busy.record.timeline.isEmpty)
+    }
+
+    @Test @MainActor func previewAndFinalKeepKeyDownClientEvenWithoutLogging() {
+        let first = WhisperClient(baseURL: URL(string: "https://a.test")!)
+        var selected = first
+        var holds = HoldState()
+        holds.press(trace(), busy: nil)
+        holds.started(client: selected)
+        selected = WhisperClient(baseURL: URL(string: "https://b.test")!)
+        holds.discardTraces()
+        #expect(holds.recordingClient === first)
+        guard case let .transcribe(client) = holds.release(committed: true, reason: "key_up", samples: [1])
+        else { Issue.record("Expected final transcription"); return }
+        #expect(client === first)
+        #expect(holds.recordingClient == nil)
+        holds.finishProcessing()
+        holds.started(client: selected)
+        #expect(holds.recordingClient === selected)
+    }
+}

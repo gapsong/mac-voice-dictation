@@ -70,7 +70,13 @@ final class DictationActions {
 
     func setServerURL(_ urlString: String) {
         let value = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard AppConfig.serverURL(value) != nil else {
+            let alert = NSAlert()
+            alert.messageText = "Invalid server URL"
+            alert.informativeText = "Enter a full HTTP or HTTPS base URL. The saved server has not changed."
+            alert.runModal()
+            return
+        }
         controller.updateConfig { $0.serverBaseURLString = value }
     }
 

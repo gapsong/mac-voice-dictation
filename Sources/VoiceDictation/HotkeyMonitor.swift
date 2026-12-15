@@ -72,6 +72,7 @@ final class HotkeyMonitor {
 
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        resolver.synchronize(isDown: Self.isDown)
         CGEvent.tapEnable(tap: tap, enable: true)
 
         self.eventTap = tap
@@ -105,9 +106,19 @@ final class HotkeyMonitor {
     // MARK: - Event handling
 
     private func handle(type: CGEventType, event: CGEvent) {
-        // The system may disable the tap under load; re-enable it.
+        // Key-up may be lost. Order cancellation behind the queued key-down
+        // and re-enable only after the controller has discarded that hold.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+            let cancelled = resolver.reset()
+            let end = Date()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if cancelled { self.onPressEnd?(false, "tap_disabled", end) }
+                guard let tap = self.eventTap else { return }
+                // Stopping the audio engine can take time. Sample keys last.
+                self.resolver.synchronize(isDown: Self.isDown)
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
             return
         }
 
@@ -128,6 +139,15 @@ final class HotkeyMonitor {
             DispatchQueue.main.async { [weak self] in self?.onPressEnd?(committed, "key_up", end) }
         case .ignored:
             break
+        }
+    }
+
+    private static func isDown(_ trigger: HotkeyTrigger) -> Bool {
+        switch trigger {
+        case .modifierFlag(let mask):
+            return CGEventSource.flagsState(.combinedSessionState).rawValue & mask != 0
+        case .modifierKey(let code), .regularKey(let code):
+            return CGEventSource.keyState(.combinedSessionState, key: code)
         }
     }
 
