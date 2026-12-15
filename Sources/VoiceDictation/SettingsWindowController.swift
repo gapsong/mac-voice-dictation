@@ -28,6 +28,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let replacementsTextView = SettingsWindowController.makePlainTextView()
     private let dictionaryResult = NSTextField(labelWithString: "")
     private let languagePopup = NSPopUpButton()
+    private let localLog = NSButton(checkboxWithTitle: "Keep a local dictation log", target: nil, action: nil)
     private let livePreview = NSButton(checkboxWithTitle: "Live preview", target: nil, action: nil)
     private let previewInterval = NSPopUpButton()
     /// One checkbox per preset, in `HotkeyConfig.presets` order - several
@@ -219,7 +220,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         previewInterval.setAccessibilityLabel("Live preview interval")
         launchAtLogin.target = self
         launchAtLogin.action = #selector(toggleLaunchAtLogin)
-        return hStack([livePreview, previewInterval, launchAtLogin])
+        localLog.target = self
+        localLog.action = #selector(toggleLocalLog)
+        localLog.toolTip = "Stores transcripts and the last 20 failed recordings in plain form on this Mac."
+        return vStack([hStack([livePreview, previewInterval, launchAtLogin]), localLog], spacing: 4)
     }
 
     /// Hotkeys as checkboxes: arming several at once is the point, since fn
@@ -288,6 +292,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         syncHotkeyChecks()
+        localLog.state = controller.config.keepLocalLog ? .on : .off
         livePreview.state = controller.config.livePreview ? .on : .off
         previewInterval.isEnabled = controller.config.livePreview
         if let index = PreviewInterval.allCases.firstIndex(of: controller.config.previewInterval) {
@@ -411,6 +416,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         for (index, button) in hotkeyChecks.enumerated() {
             button.state = armed.contains(HotkeyConfig.presets[index]) ? .on : .off
         }
+    }
+
+    @objc private func toggleLocalLog() {
+        actions.setLocalLog(localLog.state == .on)
     }
 
     @objc private func toggleLivePreview() {

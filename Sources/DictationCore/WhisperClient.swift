@@ -73,7 +73,7 @@ public enum WhisperRequestFactory {
 /// `transcribe`). TLS certificates get the system's normal validation.
 public final class WhisperClient: Sendable {
 
-    private let baseURL: URL
+    public let baseURL: URL
     private let session: URLSession
     private let ownsSession: Bool
 
@@ -215,13 +215,15 @@ public final class WhisperClient: Sendable {
 
     /// Best effort only. Check readiness for each snapshot, then reuse the
     /// final path's format and silence filter, but never its retry budget.
-    public func preview(samples: [Int16], language: WhisperLanguage) async -> String? {
+    public func preview(samples: [Int16], language: WhisperLanguage, trace: HoldTrace? = nil) async -> String? {
         guard !Task.isCancelled, await isReadyNow(), !Task.isCancelled else { return nil }
         let window = samples.count > Self.previewWindowSamples ? Self.previewSnapshot(samples) : samples
-        guard let wav = try? WavEncoder.encode(samples: window), !Task.isCancelled,
-              let result = try? await transcribeOnce(wavData: wav, language: language)
-        else { return nil }
-        return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let wav = try? WavEncoder.encode(samples: window), !Task.isCancelled else { return nil }
+        let sent = await trace?.previewSent()
+        guard !Task.isCancelled else { return nil }
+        let result = try? await transcribeOnce(wavData: wav, language: language)
+        if let sent { await trace?.previewFinished(since: sent) }
+        return result?.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// `POST /transcribe`. Retries a bounded number of times on a not-ready
@@ -229,12 +231,14 @@ public final class WhisperClient: Sendable {
     /// "ready" health the very first transcribe can race the model swap-in.
     public func transcribe(
         wavData: Data,
-        language: WhisperLanguage
+        language: WhisperLanguage,
+        trace: HoldTrace? = nil
     ) async throws -> TranscribeResponse {
         var backoff: UInt64 = 500_000_000
         for attempt in 0..<WhisperClient.maxTranscribeAttempts {
             do {
-                return try await transcribeOnce(wavData: wavData, language: language)
+                await trace?.attempt(bytes: wavData.count)
+                return try await transcribeOnce(wavData: wavData, language: language, trace: trace)
             } catch WhisperError.notReady {
                 if attempt == WhisperClient.maxTranscribeAttempts - 1 {
                     throw WhisperError.notReady
@@ -254,7 +258,8 @@ public final class WhisperClient: Sendable {
 
     private func transcribeOnce(
         wavData: Data,
-        language: WhisperLanguage
+        language: WhisperLanguage,
+        trace: HoldTrace? = nil
     ) async throws -> TranscribeResponse {
         let request = WhisperRequestFactory.transcribeRequest(
             baseURL: baseURL,
@@ -266,6 +271,7 @@ public final class WhisperClient: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw WhisperError.decoding
         }
+        await trace?.received(status: http.statusCode)
         // A transcribe before the model has finished loading fails server-side.
         // Map 502 to backendDown; 500 and 503 are the transient not-ready race
         // (the server 500s with "NoneType has no attribute transcribe" when the
@@ -281,7 +287,9 @@ public final class WhisperClient: Sendable {
         // boilerplate ("Untertitelung des ZDF, 2020"), which the server reports
         // as an ordinary success - so treat it as the no-speech case it is,
         // rather than pasting it into the user's document.
-        if SilenceArtifactFilter.isArtifact(decoded.text) { throw WhisperError.emptyText }
+        let pattern = SilenceArtifactFilter.matchingPattern(decoded.text)
+        await trace?.decoded(decoded, pattern: pattern)
+        if pattern != nil { throw WhisperError.emptyText }
         return decoded
     }
 

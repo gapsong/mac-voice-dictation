@@ -57,7 +57,7 @@ This one is small, free, open and local, and built around four rules:
 - **Whisper quality.**
   `large-v3-turbo` handles German, English and technical words well, and it runs on the Mac's GPU fast enough to feel instant.
 - **Nothing leaves the Mac.**
-  The app talks only to a server on `127.0.0.1`.
+  By default the app talks only to a server on `127.0.0.1`.
   No account, no telemetry.
 - **Works in every app.**
   It pastes the text like you would, so it works in any text field: editors, browsers, chat apps, terminals.
@@ -83,7 +83,7 @@ The app is small, but a few problems in it are not:
   See [The warm-up race](docs/DESIGN.md#the-warm-up-race).
 - **No hallucinated text.**
   On silence, Whisper invents subtitle credits like "Untertitelung des ZDF, 2020".
-  whisper-service cuts recordings to speech with Silero VAD before Whisper runs, and the app drops the known artifacts as a second line of defense, without ever dropping real speech.
+  whisper-service cuts recordings to speech with Silero VAD before Whisper runs, and the app drops the known artifacts as a second line of defense. The [local log](#local-dictation-log) shows which rule matched if the filter gets it wrong.
   See [Silence artifacts](docs/DESIGN.md#silence-artifacts).
 - **The paste lands where you typed.**
   The recording overlay is a non-activating panel, so it never steals focus from the app you dictate into.
@@ -157,6 +157,7 @@ From the menu you can:
 - set the **server URL**, if your Whisper server runs somewhere else,
 - turn on **Launch at Login**,
 - run **Check Server**, which shows whether the model is `sleeping` or `ready`,
+- reveal the local log folder with **Show Dictation Log**,
 - open the **status window**.
 
 The status window shows the live status, both permissions (with Grant buttons), the server check, and all the settings.
@@ -174,6 +175,20 @@ Short holds, a warming model or a failed preview may leave the overlay showing j
 Each update sends at most the last 30 seconds to your configured server (local by default), even if you later cancel.
 Only one preview runs at a time. A draft can roll past earlier words, but the final transcript uses the entire recording.
 Choose a longer interval to reduce load. Switch it off to send audio only on release.
+
+### Local dictation log
+
+**On by default, including after an update.** The app stores transcripts (including the last draft and rejected text) and failed recordings **in plain form** on your Mac. The log and saved WAVs never leave the Mac through this feature. Logging adds no requests; normal dictation still uses your configured server. Treat the folder as sensitive and do not post it in issues.
+
+Choose **Show Dictation Log** in the menu bar to reveal `~/Library/Logs/VoiceDictation/` in Finder.
+`holds.jsonl` has one JSON line per hotkey hold, plus launches and duplicate exits. It rotates at 5 MB with one backup (`holds.jsonl.1`). Look for:
+
+- `hotkey`, `committed`, `end_reason`, timestamps, process ID and bundle path: a short tap, cancellation or another copy of the app.
+- `input`: microphone name/UID, start errors, sample count, duration, engine/configuration changes, and peak and RMS in dBFS. Zero samples means no buffer arrived; samples with both levels at −120 mean digital silence.
+- `server`, `preview`, `final` and `timeline`: readiness and wait, draft counts and latency, the raw reply, filter rule, retries, errors and whether the paste was sent. See [field details](docs/DESIGN.md#local-hold-log).
+
+Only committed holds without insertion save a WAV in `audio/` (newest 20, independently of log rotation). Successful holds, cancelled recordings and short taps keep no audio.
+To stop new logging, uncheck **Keep a local dictation log** in the status window. Existing files are not erased. To delete them, turn logging off, then move the entire `VoiceDictation` log folder to the Trash and empty it.
 
 ## Hotkeys on external keyboards
 
@@ -230,7 +245,7 @@ If you would rather keep that, turn fn off in the **Hotkeys** menu and use anoth
 | "Server unreachable (whisper-service running?)" | Check `curl http://127.0.0.1:9876/health`. If it fails, run `whisper-service/scripts/install.sh` again. |
 | The hotkey does nothing | Check that Accessibility is on for VoiceDictation. On an external keyboard, use F13 (see above). |
 | The emoji picker opens when you press fn | Set "Press Globe key to" to "Do Nothing" (see [Permissions](#permissions)). |
-| "No speech detected" | Whisper heard only silence. Check that the right microphone is the input in System Settings > Sound, then speak while you hold the key. |
+| "No speech detected" | Check the [local dictation log](#local-dictation-log) for a silent input, an empty reply or a rejected transcript. |
 | The text is in the wrong language | Auto-detect can guess wrong on very short phrases. Choose your language in the **Language** menu. |
 | macOS asks for permissions again after an update | The build fell back to ad-hoc signing. Its output says why; see [Stable code signing](docs/DESIGN.md#stable-code-signing). |
 

@@ -13,6 +13,10 @@ final class DictationController {
     private let store: ConfigStore
     private(set) var config: AppConfig
 
+    let holdLog: HoldLog
+    // A new press can arrive while a released hold is still transcribing.
+    private var pressed: HoldTrace?
+    private var processing: HoldTrace?
     private let audio = AudioCapture()
     private var client: WhisperClient
 
@@ -21,7 +25,13 @@ final class DictationController {
     /// (not a single closure) so all three stay in sync off one state model.
     private var statusObservers: [(AppStatus) -> Void] = []
     private(set) var status: AppStatus = .idle {
-        didSet { statusObservers.forEach { $0(status) } }
+        didSet {
+            if status != oldValue {
+                pressed?.status(status)
+                processing?.status(status)
+            }
+            statusObservers.forEach { $0(status) }
+        }
     }
 
     /// Registers an observer for status changes and immediately delivers the
@@ -36,7 +46,8 @@ final class DictationController {
     private var preview: LivePreviewScheduler?
     private var transcribeTask: Task<Void, Never>?
 
-    init(store: ConfigStore) {
+    init(store: ConfigStore, holdLog: HoldLog) {
+        self.holdLog = holdLog
         self.store = store
         let config = store.load()
         self.config = config
@@ -51,14 +62,24 @@ final class DictationController {
     // MARK: - Recording lifecycle
 
     /// Hotkey pressed: begin recording and proactively warm the model.
-    func beginRecording() {
-        guard status == .idle || isErrorLike(status) else { return }
+    func beginRecording(hotkey: String, startedAt: Date) {
+        if holdLog.enabled {
+            pressed = HoldTrace(hotkey: hotkey, baseURL: client.baseURL, startedAt: startedAt) {
+                AudioCapture.defaultDevice()
+            }
+        }
+        guard status == .idle || isErrorLike(status) else {
+            pressed?.captureFailed("Busy: " + status.menuText)
+            return
+        }
 
         guard Permissions.hasMicrophone else {
+            pressed?.captureFailed("Microphone permission missing")
             status = .needsPermission("Microphone")
             return
         }
         guard Permissions.hasAccessibility else {
+            pressed?.captureFailed("Accessibility permission missing")
             status = .needsPermission("Accessibility")
             return
         }
@@ -66,17 +87,16 @@ final class DictationController {
         do {
             try audio.start()
         } catch {
+            pressed?.captureFailed(String(describing: error))
             status = .error("Mic unavailable")
             log.error("audio.start failed: \(error.localizedDescription)")
             return
         }
         status = .recording
 
-        // Fire /start so the model warms while the user is still speaking. We
-        // ignore the result here; transcribe() handles a still-waking backend.
-        let client = self.client
-        Task.detached {
-            _ = try? await client.start()
+        // Observe the existing key-down request; never wait for it on release.
+        Task { [client, weak pressed] in
+            if let reply = try? await client.start() { pressed?.startReply(ready: reply.isReady) }
         }
         startPreviewIfEnabled()
     }
@@ -85,32 +105,43 @@ final class DictationController {
         guard config.livePreview, audio.isRecording else { return }
         let language = config.language
         preview = LivePreviewScheduler(
+            trace: pressed,
             snapshot: { [audio] in audio.snapshot() },
-            request: { [client] samples in await client.preview(samples: samples, language: language) },
+            request: { [client, weak pressed] samples in
+                await client.preview(samples: samples, language: language, trace: pressed)
+            },
             display: { [weak self] text in self?.onPreview?(text) }
         )
         preview?.start(interval: config.previewInterval)
     }
 
     /// Hotkey released. `committed` is false for an accidental sub-debounce tap.
-    func endRecording(committed: Bool) {
+    func endRecording(committed: Bool, reason: String, endedAt: Date = Date()) {
         let currentPreview = preview
         preview = nil
-        let samples = audio.stop()
+        let (samples, stopped, changed) = audio.stop()
+        pressed?.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
+                         engineStopped: stopped, configurationChanged: changed)
         guard status == .recording, committed, !samples.isEmpty else {
             currentPreview?.stop()
             if status == .recording { status = .idle }
+            holdLog.submit(pressed)
+            pressed = nil
             return
         }
 
+        processing = pressed
+        pressed = nil
         transcribeTask = FinalTranscription.start(
             preview: currentPreview, samples: samples, client: client, language: config.language,
+            trace: processing,
             status: { [weak self] in self?.status = $0 },
             insert: { [weak self] in self?.handleTranscription($0) },
             failure: { [weak self] error in
                 guard let self else { return }
                 let message = (error as? WhisperError)?.userMessage ?? "Transcription failed"
                 self.status = .error(message)
+                self.finishProcessing()
                 self.log.error("transcribe failed: \(message)")
             }
         )
@@ -120,14 +151,32 @@ final class DictationController {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             status = .error("No speech detected")
+            finishProcessing()
             return
         }
         status = .inserting
-        TextInserter.insert(trimmed)
+        guard TextInserter.insert(trimmed) else {
+            status = .error("Paste failed")
+            finishProcessing()
+            return
+        }
+        processing?.inserted(trimmed)
         // Give the paste a beat, then return to idle.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             if case .inserting = self?.status { self?.status = .idle }
+            self?.finishProcessing()
         }
+    }
+
+    private func finishProcessing() {
+        holdLog.submit(processing)
+        processing = nil
+    }
+
+    func cancelForExit() {
+        transcribeTask?.cancel()
+        endRecording(committed: false, reason: "app_exit")
+        finishProcessing()
     }
 
     private func isErrorLike(_ status: AppStatus) -> Bool {
@@ -170,6 +219,11 @@ final class DictationController {
         let urlChanged = updated.serverBaseURLString != config.serverBaseURLString
         let previewChanged = urlChanged || updated.language != config.language
             || updated.livePreview != config.livePreview || updated.previewInterval != config.previewInterval
+        if !updated.keepLocalLog {
+            pressed = nil
+            processing = nil
+        }
+        holdLog.enabled = updated.keepLocalLog
         config = updated
         store.save(updated)
         if urlChanged {

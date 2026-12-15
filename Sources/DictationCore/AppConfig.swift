@@ -114,6 +114,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     /// they move hands.
     public var hotkeys: [HotkeyConfig]
     public var launchAtLogin: Bool
+    public var keepLocalLog: Bool
     public var livePreview: Bool
     public var previewInterval: PreviewInterval
 
@@ -122,6 +123,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         language: WhisperLanguage,
         hotkeys: [HotkeyConfig],
         launchAtLogin: Bool,
+        keepLocalLog: Bool = true,
         livePreview: Bool = true,
         previewInterval: PreviewInterval = .standard
     ) {
@@ -129,6 +131,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.language = language
         self.hotkeys = AppConfig.normalized(hotkeys)
         self.launchAtLogin = launchAtLogin
+        self.keepLocalLog = keepLocalLog
         self.livePreview = livePreview
         self.previewInterval = previewInterval
     }
@@ -192,7 +195,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
     // MARK: - Codable
 
     private enum CodingKeys: String, CodingKey {
-        case serverBaseURLString, language, hotkeys, launchAtLogin, livePreview, previewInterval
+        case serverBaseURLString, language, hotkeys, launchAtLogin, keepLocalLog, livePreview, previewInterval
         /// Pre-multi-hotkey key. Read-only, so a config written before this
         /// change still loads and keeps the user's chosen key.
         case hotkey
@@ -204,6 +207,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         language = try container.decode(WhisperLanguage.self, forKey: .language)
         launchAtLogin = try container.decode(Bool.self, forKey: .launchAtLogin)
 
+        keepLocalLog = try container.decodeIfPresent(Bool.self, forKey: .keepLocalLog) ?? true
         livePreview = try container.decodeIfPresent(Bool.self, forKey: .livePreview) ?? true
         let seconds = try container.decodeIfPresent(Double.self, forKey: .previewInterval)
         previewInterval = seconds.flatMap(PreviewInterval.init(rawValue:)) ?? .standard
@@ -225,6 +229,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try container.encode(language, forKey: .language)
         try container.encode(hotkeys, forKey: .hotkeys)
         try container.encode(launchAtLogin, forKey: .launchAtLogin)
+        try container.encode(keepLocalLog, forKey: .keepLocalLog)
         try container.encode(livePreview, forKey: .livePreview)
         try container.encode(previewInterval.rawValue, forKey: .previewInterval)
     }

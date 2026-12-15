@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import DictationCore
 
 /// Captures microphone audio via `AVAudioEngine` and converts it to the mono,
@@ -21,13 +22,48 @@ final class AudioCapture {
     private var accumulated: [Int16] = []
     private let lock = NSLock()
     private(set) var isRecording = false
+    private var configurationObserver: NSObjectProtocol?
+    private var configurationChanged = false
+
+    /// Run off the event-tap queue. Core Audio returns retained CF strings.
+    static func defaultDevice() -> HoldTrace.Device {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        var id = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout.size(ofValue: id))
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                         0, nil, &size, &id) == noErr, id != kAudioObjectUnknown else {
+            return .init(name: nil, uid: nil)
+        }
+        func string(_ selector: AudioObjectPropertySelector) -> String? {
+            address.mSelector = selector
+            var value: Unmanaged<CFString>?
+            var bytes = UInt32(MemoryLayout.size(ofValue: value))
+            guard AudioObjectGetPropertyData(id, &address, 0, nil, &bytes, &value) == noErr else { return nil }
+            return value?.takeRetainedValue() as String?
+        }
+        return .init(name: string(kAudioObjectPropertyName), uid: string(kAudioDevicePropertyDeviceUID))
+    }
+
+    deinit {
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+    }
 
     /// Begins capturing. Safe to call only after microphone permission is
     /// granted; otherwise the tap yields silence.
     func start() throws {
-        lock.lock()
-        accumulated.removeAll(keepingCapacity: true)
-        lock.unlock()
+        lock.withLock {
+            configurationChanged = false
+            accumulated.removeAll(keepingCapacity: true)
+        }
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.lock.withLock { self.configurationChanged = true }
+        }
 
         let input = engine.inputNode
         let inputFormat = input.inputFormat(forBus: 0)
@@ -67,15 +103,22 @@ final class AudioCapture {
     }
 
     /// Transfer the buffer under the tap lock; encoding belongs to the final task.
-    func stop() -> [Int16] {
-        guard isRecording else { return [] }
+    func stop() -> (samples: [Int16], engineStopped: Bool, configurationChanged: Bool) {
+        // A busy press or missing permission did not start a capture. Never
+        // borrow engine observations from the previous recording.
+        guard let configurationObserver else { return ([], false, false) }
+        NotificationCenter.default.removeObserver(configurationObserver)
+        self.configurationObserver = nil
+        let changed = lock.withLock { configurationChanged }
+        guard isRecording else { return ([], false, changed) }
+        let stoppedUnexpectedly = !engine.isRunning
         isRecording = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
 
         return lock.withLock {
             defer { accumulated = [] }
-            return accumulated
+            return (accumulated, stoppedUnexpectedly, changed)
         }
     }
 

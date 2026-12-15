@@ -12,7 +12,7 @@ enum TextInserter {
 
     /// Puts `text` on the pasteboard, sends Cmd+V to the focused app, then
     /// restores whatever was on the pasteboard before.
-    static func insert(_ text: String) {
+    static func insert(_ text: String) -> Bool {
         let pasteboard = NSPasteboard.general
 
         // Snapshot the current pasteboard so we can restore it. We capture every
@@ -20,15 +20,17 @@ enum TextInserter {
         let saved = snapshot(pasteboard)
 
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
-
-        sendPasteKeystroke()
+        guard pasteboard.setString(text, forType: .string), sendPasteKeystroke() else {
+            restore(saved, to: pasteboard)
+            return false
+        }
 
         // Restore after a short delay so the paste has been read by the target
         // app before we put the old contents back.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             restore(saved, to: pasteboard)
         }
+        return true // Posted, not an acknowledgement from the target app.
     }
 
     // MARK: - Pasteboard snapshot / restore
@@ -64,19 +66,20 @@ enum TextInserter {
 
     // MARK: - Synthetic Cmd+V
 
-    private static func sendPasteKeystroke() {
+    private static func sendPasteKeystroke() -> Bool {
         let vKeyCode: CGKeyCode = 0x09 // 'v'
         let source = CGEventSource(stateID: .combinedSessionState)
 
         guard
             let keyDown = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: true),
             let keyUp = CGEvent(keyboardEventSource: source, virtualKey: vKeyCode, keyDown: false)
-        else { return }
+        else { return false }
 
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
 
         keyDown.post(tap: .cgAnnotatedSessionEventTap)
         keyUp.post(tap: .cgAnnotatedSessionEventTap)
+        return true
     }
 }
