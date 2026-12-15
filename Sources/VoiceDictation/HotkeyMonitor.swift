@@ -106,25 +106,24 @@ final class HotkeyMonitor {
     // MARK: - Event handling
 
     private func handle(type: CGEventType, event: CGEvent) {
-        // Key-up may be lost. Order cancellation behind the queued key-down
-        // and re-enable only after the controller has discarded that hold.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            let cancelled = resolver.reset()
+            guard let tap = eventTap else { return }
+            // Re-enable first so a release after the snapshot is still delivered.
+            CGEvent.tapEnable(tap: tap, enable: true)
             let end = Date()
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if cancelled { self.onPressEnd?(false, "tap_disabled", end) }
-                guard let tap = self.eventTap else { return }
-                // Stopping the audio engine can take time. Sample keys last.
-                self.resolver.synchronize(isDown: Self.isDown)
-                CGEvent.tapEnable(tap: tap, enable: true)
+            let duration = end.timeIntervalSinceReferenceDate - pressStartedAt
+            let recovery = resolver.recoverTap(heldFor: duration, debounce: debounce, isDown: Self.isDown)
+            if case let .end(committed) = recovery {
+                DispatchQueue.main.async { [weak self] in
+                    self?.onPressEnd?(committed, "tap_disabled_release", end)
+                }
             }
             return
         }
 
         guard let resolved = Self.event(from: type, event: event) else { return }
 
-        let outcome = resolver.resolve(resolved)
+        let outcome = resolver.resolve(resolved, isDown: Self.isDown)
         HotkeyDiagnostics.log("\(Self.describe(resolved, event: event)) -> \(outcome)")
 
         switch outcome {

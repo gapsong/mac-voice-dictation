@@ -93,6 +93,54 @@ import Testing
         #expect(keys.resolve(optionDown) == .began)
     }
 
+    @Test func tapRecoveryKeepsOwnerUntilItsRealRelease() {
+        var keys = HotkeyEdgeResolver(hotkeys: [.f13, .rightOption])
+        #expect(keys.resolve(optionDown) == .began)
+        for duration in [0.01, 1.0] {
+            let result = keys.recoverTap(heldFor: duration, debounce: 0.08) { $0 == HotkeyConfig.rightOption.trigger }
+            #expect(result == .keepHolding)
+            #expect(keys.heldHotkey == .rightOption)
+        }
+        #expect(keys.resolve(optionUp) == .ended)
+        #expect(keys.heldTrigger == nil)
+    }
+
+    @Test(arguments: [0.08, 1.0])
+    func tapRecoveryCommitsLostReleaseExactlyOnce(duration: TimeInterval) {
+        var keys = HotkeyEdgeResolver(hotkeys: [.f13, .rightOption])
+        #expect(keys.resolve(.keyDown(keyCode: 105)) == .began)
+        let result = keys.recoverTap(heldFor: duration, debounce: 0.08) { $0 == HotkeyConfig.rightOption.trigger }
+        #expect(result == .end(committed: true))
+        #expect(keys.heldTrigger == nil)
+        let repeated = keys.recoverTap(heldFor: 2, debounce: 0.08) { $0 == HotkeyConfig.rightOption.trigger }
+        #expect(repeated == nil)
+        #expect(keys.resolve(.keyUp(keyCode: 105)) == .ignored)
+        #expect(keys.resolve(optionUp) == .ignored)
+        #expect(keys.resolve(.keyDown(keyCode: 105)) == .began)
+    }
+
+    @Test func tapRecoveryDebouncesLostShortPress() {
+        var keys = HotkeyEdgeResolver(hotkeys: [.fnGlobe])
+        #expect(keys.resolve(.flagsChanged(flags: HotkeyConfig.fnFlagMask, keyCode: 63)) == .began)
+        let result = keys.recoverTap(heldFor: 0.079, debounce: 0.08) { _ in false }
+        #expect(result == .end(committed: false))
+        #expect(keys.heldTrigger == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func recoveredModifierDistinguishesQueuedReleaseFromNextPress(queuedRelease: Bool) {
+        var keys = HotkeyEdgeResolver(hotkeys: [.rightOption])
+        #expect(keys.resolve(optionDown) == .began)
+        let result = keys.recoverTap(heldFor: 1, debounce: 0.08) { _ in false }
+        #expect(result == .end(committed: true))
+        if queuedRelease {
+            #expect(keys.resolve(optionUp, isDown: { _ in false }) == .ignored)
+            #expect(keys.heldTrigger == nil)
+        }
+        #expect(keys.resolve(optionDown, isDown: { _ in true }) == .began)
+        #expect(keys.resolve(optionUp) == .ended)
+    }
+
     @Test func hintUsesFirstArmedKey() {
         var config = AppConfig.default
         config.setHotkey(.fnGlobe, enabled: false)

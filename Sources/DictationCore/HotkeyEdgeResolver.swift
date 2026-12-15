@@ -33,6 +33,11 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
         case ignored
     }
 
+    public enum TapRecovery: Equatable, Sendable {
+        case keepHolding
+        case end(committed: Bool)
+    }
+
     /// The trigger currently holding the recording open, if any.
     public private(set) var heldTrigger: HotkeyTrigger?
 
@@ -40,6 +45,7 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
 
     // A key can be down without owning the recording, even across a re-arm.
     private var down: Set<HotkeyTrigger> = []
+    private var recoveredModifier: HotkeyTrigger?
     private var hotkeys: [HotkeyConfig]
     private var flagMasks: Set<UInt64> = []
 
@@ -67,29 +73,48 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
         return true
     }
 
-    /// Abandon a hold immediately when event delivery stops.
+    /// Abandon a hold when the monitor is torn down.
     @discardableResult
     public mutating func reset() -> Bool {
         let cancelled = heldTrigger != nil
         heldTrigger = nil
+        recoveredModifier = nil
         down.removeAll()
         return cancelled
     }
 
-    /// Just before enabling the tap, suppress keys already physically down
-    /// until their release. A missed key-up must not invert the next press.
+    /// Sample each trigger once, even if it is both a preset and armed.
     public mutating func synchronize(isDown: (HotkeyTrigger) -> Bool) {
-        down = Set((HotkeyConfig.presets + hotkeys).map(\.trigger).filter(isDown))
+        down = Set((HotkeyConfig.presets + hotkeys).map(\.trigger)).filter(isDown)
     }
 
-    public mutating func resolve(_ event: Event) -> Outcome {
+    /// After re-enabling delivery, reconcile the original owner against the
+    /// physical snapshot. No owner means there is no release to report.
+    public mutating func recoverTap(heldFor duration: TimeInterval, debounce: TimeInterval,
+                                    isDown: (HotkeyTrigger) -> Bool) -> TapRecovery? {
+        synchronize(isDown: isDown)
+        guard let held = heldTrigger else { return nil }
+        if down.contains(held) { return .keepHolding }
+        heldTrigger = nil
+        if case .modifierKey = held { recoveredModifier = held }
+        return .end(committed: duration >= debounce)
+    }
+
+    public mutating func resolve(_ event: Event, isDown: ((HotkeyTrigger) -> Bool)? = nil) -> Outcome {
         let previous = down
         switch event {
         case let .flagsChanged(flags, code):
             // Track side keys even while unarmed. Their sibling shares the
             // aggregate flag, so only events for this key code flip its state.
             let side = HotkeyTrigger.modifierKey(keyCode: code)
-            if !down.insert(side).inserted { down.remove(side) }
+            // A release between re-enable and sampling may also be queued.
+            // Don't toggle that duplicate release into a new recording.
+            if recoveredModifier == side, let isDown {
+                recoveredModifier = nil
+                if isDown(side) { down.insert(side) } else { down.remove(side) }
+            } else if !down.insert(side).inserted {
+                down.remove(side)
+            }
             for mask in flagMasks {
                 if flags & mask == 0 { down.remove(.modifierFlag(mask: mask)) }
                 else { down.insert(.modifierFlag(mask: mask)) }
