@@ -80,18 +80,4 @@ final class DictationActions {
         let ok = LaunchAtLogin.set(desired)
         controller.updateConfig { $0.launchAtLogin = ok ? desired : LaunchAtLogin.isEnabled }
     }
-
-    // MARK: - Server
-
-    func checkServer() async -> String {
-        await controller.checkServer()
-    }
-
-    func fetchDictionary() async throws -> WhisperDictionary {
-        try await controller.fetchDictionary()
-    }
-
-    func saveDictionary(_ dictionary: WhisperDictionary) async throws -> WhisperDictionary {
-        try await controller.saveDictionary(dictionary)
-    }
 }

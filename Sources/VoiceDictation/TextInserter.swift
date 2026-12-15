@@ -11,7 +11,7 @@ import CoreGraphics
 enum TextInserter {
 
     /// Puts `text` on the pasteboard, sends Cmd+V to the focused app, then
-    /// restores whatever was on the pasteboard before.
+    /// restores the previous contents unless someone else copied in the meantime.
     static func insert(_ text: String) -> Bool {
         let pasteboard = NSPasteboard.general
 
@@ -19,17 +19,23 @@ enum TextInserter {
         // item/type pair to preserve rich content, not just plain strings.
         let saved = snapshot(pasteboard)
 
-        pasteboard.clearContents()
-        guard pasteboard.setString(text, forType: .string), sendPasteKeystroke() else {
+        let cleared = pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else {
+            if pasteboard.changeCount == cleared { restore(saved, to: pasteboard) }
+            return false
+        }
+        let written = pasteboard.changeCount
+        let restoreIfUnchanged = {
+            guard pasteboard.changeCount == written else { return }
             restore(saved, to: pasteboard)
+        }
+        guard sendPasteKeystroke() else {
+            restoreIfUnchanged()
             return false
         }
 
-        // Restore after a short delay so the paste has been read by the target
-        // app before we put the old contents back.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            restore(saved, to: pasteboard)
-        }
+        // Give the target app time to read the paste before restoring.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: restoreIfUnchanged)
         return true // Posted, not an acknowledgement from the target app.
     }
 

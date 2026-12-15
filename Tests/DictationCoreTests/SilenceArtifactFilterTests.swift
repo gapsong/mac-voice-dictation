@@ -61,6 +61,41 @@ import Testing
         #expect(!SilenceArtifactFilter.isArtifact(text))
     }
 
+    @Test(arguments: [
+        "Musik.", "Music", "Applaus", "Applause!", "Lachen", "Laughter", "Silence.",
+        "Stille", "Rauschen", "Noise", "Blank audio",
+    ])
+    func keepsUnmarkedSoundWords(_ text: String) {
+        #expect(SilenceArtifactFilter.matchingPattern(text) == nil)
+    }
+
+    @Test(arguments: ["[Music]", "(Musik).", "♫ Music ♫", "♪ Stille", "[BLANK_AUDIO]"])
+    func identifiesMarkedCues(_ text: String) {
+        #expect(SilenceArtifactFilter.matchingPattern(text) == "sound_cue")
+    }
+
+    @Test(arguments: [
+        "Thanks for watching the baby while I was at work",
+        "Thank you for watching my bag.",
+        "Untertitel fuer das Video muessen wir noch pruefen",
+        "Untertitel für das Video müssen wir noch prüfen.",
+        "Untertitel von gestern müssen wir korrigieren.",
+        "Untertitelung ist eine Kunst.",
+        "Subtitles", "Subtitle the next video.", "Subtitled films are popular.",
+        "Subtitles by default are switched off.",
+        "Subtitling by hand takes time.",
+        "Transcription by hand takes time.",
+        "Copyright ZDF 2021 should appear in the footer.",
+    ])
+    func keepsSpeechStartingLikeACredit(_ text: String) {
+        #expect(SilenceArtifactFilter.matchingPattern(text) == nil)
+    }
+
+    @Test(arguments: ["Untertitel von Alex", "Subtitles by Alex", "Subtitles by Alex Lee"])
+    func rejectsShortAttributions(_ text: String) {
+        #expect(SilenceArtifactFilter.isArtifact(text))
+    }
+
     // MARK: - Normalisation
 
     @Test func normalizeStripsPunctuationAndCollapsesWhitespace() {
