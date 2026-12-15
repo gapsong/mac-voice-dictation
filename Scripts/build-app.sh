@@ -67,23 +67,35 @@ existing_identity_hash() {
         | grep -F "$SIGN_IDENTITY_CN" | head -1 | awk '{print $2}' || true
 }
 
-# Appends the signing keychain to the user's search list if not already present
-# (idempotent). Never replaces the list - that would drop the login keychain.
+# list-keychains -s replaces the whole list. Read it once and preserve each
+# path (including spaces) as one argument, in the original order.
 add_signing_keychain_to_search_list() {
-    if security list-keychains -d user 2>/dev/null | sed 's/"//g' | grep -qF "$SIGN_KEYCHAIN"; then
-        return 0
+    local list path
+    local -a existing=()
+    if ! list="$(security list-keychains -d user)"; then
+        echo "error: could not read the keychain search list" >&2
+        return 1
     fi
-    local existing
-    existing="$(security list-keychains -d user 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/"//g')"
-    # shellcheck disable=SC2086
-    security list-keychains -d user -s $existing "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
+    while read -r path; do
+        # security prints one indented, quoted path per line.
+        path=${path#\"}
+        path=${path%\"}
+        [[ -n "$path" ]] || continue
+        [[ "$path" != "$SIGN_KEYCHAIN" ]] || return 0
+        existing+=("$path")
+    done <<< "$list"
+    existing+=("$SIGN_KEYCHAIN")
+    if ! security list-keychains -d user -s "${existing[@]}" >/dev/null; then
+        echo "error: could not update the keychain search list" >&2
+        return 1
+    fi
 }
 
 ensure_signing_identity() {
     local hash
     hash="$(existing_identity_hash)"
     if [[ -n "$hash" ]]; then
-        add_signing_keychain_to_search_list
+        add_signing_keychain_to_search_list || return 1
         security unlock-keychain -p "$SIGN_KC_PASS" "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
         echo "==> Reusing stable signing identity '$SIGN_IDENTITY_CN' ($hash)" >&2
         echo "$hash"
@@ -103,7 +115,7 @@ ensure_signing_identity() {
     fi
     security set-keychain-settings "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
     security unlock-keychain -p "$SIGN_KC_PASS" "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
-    add_signing_keychain_to_search_list
+    add_signing_keychain_to_search_list || return 1
 
     local tmp cfg
     tmp="$(mktemp -d)"
@@ -210,9 +222,7 @@ else
     echo "==> Code signing with '$SIGN_ID'"
 fi
 codesign --force --sign "$SIGN_ID" --identifier "$BUNDLE_ID" \
-    --timestamp=none "$APP_BUNDLE" >/dev/null 2>&1 || {
-        echo "warning: codesign failed; the app will still run but TCC may re-prompt" >&2
-    }
+    --timestamp=none "$APP_BUNDLE"
 
 echo "==> Done: $APP_BUNDLE"
 echo "    Run with: open \"$APP_BUNDLE\""
