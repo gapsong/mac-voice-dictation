@@ -6,6 +6,8 @@ import DictationCore
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
 
+    static let serverChanged = Notification.Name("VoiceDictation.menuServerChanged")
+
     private let statusItem: NSStatusItem
     private let controller: DictationController
     private let actions: DictationActions
@@ -193,7 +195,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func checkServer() {
         lastServerLine = "Checking..."
         Task {
-            let line = await actions.checkServer()
+            let line = await controller.checkServer()
             self.lastServerLine = line
         }
     }
@@ -213,8 +215,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         if alert.runModal() == .alertFirstButtonReturn {
             let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { return }
+            let previous = controller.config.serverBaseURLString
             actions.setServerURL(value)
             lastServerLine = nil
+            if previous != controller.config.serverBaseURLString {
+                NotificationCenter.default.post(name: Self.serverChanged, object: controller)
+            }
         }
     }
 

@@ -20,30 +20,26 @@ import Foundation
 /// rather than silent.
 public enum SilenceArtifactFilter {
 
+    private static let broadcaster = "(zdf|ard|wdr|swr|ndr|br|mdr|rbb|arte|orf|srf|bbc|cnn)"
+    private static let byline = #"\p{L}+( \p{L}+)?"#
+    private static let cueMarkers = CharacterSet(charactersIn: "[]()♪♫♬♩🎵🎶")
+
     /// Whole-utterance patterns, matched against `normalize(_:)` output.
     ///
     /// Anchored end to end on purpose: "Das lief im ZDF" is real speech that
     /// merely mentions a broadcaster, and has to survive.
     private static let patterns: [(String, String)] = [
-        // German subtitle credits. Broadcaster, wording and year all vary
-        // ("Untertitelung des ZDF, 2020", "Untertitel im Auftrag des ZDF,
-        // 2021", "Untertitelung für funk, 2017", "Untertitel von Stephanie
-        // Geiges"), but they all open with the same word - which no real
-        // dictation does.
-        ("subtitle_credit_de", #"^untertitel\w*\b.*$"#),
-        // English subtitle credits.
-        ("subtitle_credit_en", #"^subtitle[sd]?\b.*$"#),
-        ("subtitling_credit", #"^subtitling by\b.*$"#),
-        ("transcription_credit", #"^transcription by\b.*$"#),
-        // "for watching" is what makes this an outro rather than a plain
-        // "Thank you.", which stays.
-        ("watching_outro", #"^thank(s| you)? for watching\b.*$"#),
+        // A credit may name a broadcaster or a short byline. Never accept
+        // arbitrary text after a prefix ("Untertitel für das Video …").
+        ("subtitle_credit_de", #"^untertitel(ung)? (im auftrag )?(des|der|für) (\#(broadcaster)|funk|deutschen welle)( \d{4})?$"#),
+        ("subtitle_credit_de", #"^untertitel(ung)? von \#(byline)$"#),
+        ("subtitle_credit_de", #"^untertitelung aufgrund der amara org community$"#),
+        ("subtitle_credit_en", #"^subtitles?( created)? by (the amara org community|\#(byline))$"#),
+        ("subtitling_credit", #"^subtitling by \#(byline)$"#),
+        ("transcription_credit", #"^transcription by \#(byline)( translated by( \#(byline))?)?$"#),
+        ("watching_outro", #"^thank(s| you) for watching$"#),
         ("community_credit", #"^amara org( community)?$"#),
-        // Copyright stings, but only when a broadcaster follows - "copyright"
-        // alone can be real dictation.
-        ("copyright", #"^copyright\b.*\b(zdf|ard|wdr|swr|ndr|br|mdr|rbb|arte|orf|srf|bbc|cnn)\b.*$"#),
-        // Bracketed or musical sound cues, which are never speech. The
-        // brackets and notes are stripped by `normalize`, so match the bare word.
+        ("copyright", #"^copyright (\d{4} )?\#(broadcaster)( \d{4})?$"#),
         ("sound_cue", #"^(musik|music|applaus|applause|lachen|laughter|silence|stille|rauschen|noise|blank audio)$"#),
     ]
 
@@ -63,9 +59,12 @@ public enum SilenceArtifactFilter {
         guard !normalized.isEmpty else { return "empty_normalized" }
 
         let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-        return expressions.first {
+        // Normalization erases the difference between "Musik." and "[Musik]".
+        let match = expressions.first {
             $0.regex.firstMatch(in: normalized, options: [], range: range) != nil
         }?.name
+        if match == "sound_cue", text.rangeOfCharacter(from: cueMarkers) == nil { return nil }
+        return match
     }
 
     /// Lowercased, punctuation-free, single-spaced form, so a pattern does not

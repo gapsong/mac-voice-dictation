@@ -17,6 +17,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let onClose: () -> Void
 
     private var window: NSWindow?
+    private var isOpen = false
 
     // Live-updating views.
     private let statusValue = NSTextField(labelWithString: "")
@@ -24,9 +25,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let axRow = PermissionRow(title: "Accessibility")
     private let serverField = NSTextField(string: "")
     private let serverResult = NSTextField(labelWithString: "")
-    private let wordsTextView = SettingsWindowController.makePlainTextView()
-    private let replacementsTextView = SettingsWindowController.makePlainTextView()
-    private let dictionaryResult = NSTextField(labelWithString: "")
+    private lazy var dictionary = DictionarySection(controller: controller)
     private let languagePopup = NSPopUpButton()
     private let localLog = NSButton(checkboxWithTitle: "Keep a local dictation log", target: nil, action: nil)
     private let livePreview = NSButton(checkboxWithTitle: "Live preview", target: nil, action: nil)
@@ -45,6 +44,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.onClose = onClose
         super.init()
 
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(menuServerChanged(_:)), name: StatusItemController.serverChanged, object: controller
+        )
         controller.observeStatus { [weak self] status in
             self?.statusValue.stringValue = status.menuText
         }
@@ -56,6 +58,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func show() {
         if window == nil { buildWindow() }
         refresh()
+        if !isOpen { dictionary.reload() }
+        isOpen = true
         startPermissionPolling()
         window?.center()
         window?.makeKeyAndOrderFront(nil)
@@ -149,51 +153,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         serverResult.isHidden = text.isEmpty
     }
 
-    private func showDictionaryResult(_ text: String, isError: Bool = false) {
-        dictionaryResult.stringValue = text
-        dictionaryResult.textColor = isError ? .systemRed : .secondaryLabelColor
-        dictionaryResult.isHidden = text.isEmpty
-    }
-
     private func dictionarySection() -> NSView {
-        dictionaryResult.font = .systemFont(ofSize: 11)
-        dictionaryResult.textColor = .secondaryLabelColor
-        dictionaryResult.lineBreakMode = .byWordWrapping
-        dictionaryResult.maximumNumberOfLines = 2
-        dictionaryResult.preferredMaxLayoutWidth = Self.contentWidth
-        showDictionaryResult("")
-
-        let save = NSButton(title: "Save Dictionary", target: self, action: #selector(saveDictionary))
-        let reload = NSButton(title: "Reload", target: self, action: #selector(reloadDictionary))
-        let buttons = hStack([save, reload])
-
+        dictionary.result.preferredMaxLayoutWidth = Self.contentWidth
         return vStack([
             sectionLabel("Dictionary"),
-            hint("Words to recognise (one per line or comma-separated, e.g. Supabase):"),
-            scrollableTextBox(wordsTextView, height: 64),
-            hint("Optional exact fixes (one per line: wrong -> right, e.g. Super base -> Supabase):"),
-            scrollableTextBox(replacementsTextView, height: 64),
-            buttons,
-            dictionaryResult,
+            hint("Words to recognise (one per line or comma-separated):"),
+            scrollableTextBox(dictionary.words, height: 64),
+            hint("Optional exact fixes (one per line: wrong -> right):"),
+            scrollableTextBox(dictionary.replacements, height: 64),
+            hStack([dictionary.saveButton, dictionary.reloadButton]),
+            dictionary.result,
         ], spacing: 6)
-    }
-
-    private static func makePlainTextView() -> NSTextView {
-        let view = NSTextView()
-        view.isRichText = false
-        view.importsGraphics = false
-        view.allowsUndo = true
-        view.isAutomaticQuoteSubstitutionEnabled = false
-        view.isAutomaticDashSubstitutionEnabled = false
-        view.isAutomaticTextReplacementEnabled = false
-        view.isAutomaticSpellingCorrectionEnabled = false
-        view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        view.textContainerInset = NSSize(width: 4, height: 4)
-        view.isHorizontallyResizable = false
-        view.isVerticallyResizable = true
-        view.autoresizingMask = [.width]
-        view.textContainer?.widthTracksTextView = true
-        return view
     }
 
     private func scrollableTextBox(_ textView: NSTextView, height: CGFloat) -> NSScrollView {
@@ -299,7 +269,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             previewInterval.selectItem(at: index)
         }
         launchAtLogin.state = controller.config.launchAtLogin ? .on : .off
-        loadDictionaryFromServer()
     }
 
     /// While the window is open, re-poll the two permission states (they are
@@ -321,76 +290,26 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     @objc private func grantAccessibility() { actions.grantAccessibility() }
 
     @objc private func saveServerURL() {
+        let previous = controller.config.serverBaseURLString
         actions.setServerURL(serverField.stringValue)
+        if previous != controller.config.serverBaseURLString { refreshServer() }
+    }
+
+    @objc private func menuServerChanged(_ notification: Notification) {
+        if isOpen { refreshServer() }
+    }
+
+    private func refreshServer() {
+        serverField.stringValue = controller.config.serverBaseURLString
         showServerResult("")
-        loadDictionaryFromServer()
-    }
-
-    @objc private func reloadDictionary() {
-        loadDictionaryFromServer()
-    }
-
-    private func loadDictionaryFromServer() {
-        showDictionaryResult("Loading…")
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let dict = try await self.actions.fetchDictionary()
-                self.wordsTextView.string = WhisperDictionary.formatWords(dict.words)
-                self.replacementsTextView.string = WhisperDictionary.formatReplacements(dict.replacements)
-                self.showDictionaryResult(Self.dictionarySummary(dict, prefix: "Loaded"))
-            } catch let error as WhisperError {
-                self.showDictionaryResult(Self.dictionaryErrorMessage(error), isError: true)
-            } catch {
-                self.showDictionaryResult("Could not load dictionary", isError: true)
-            }
-        }
-    }
-
-    @objc private func saveDictionary() {
-        let words = WhisperDictionary.parseWords(wordsTextView.string)
-        let parsed = WhisperDictionary.parseReplacements(replacementsTextView.string)
-        if !parsed.invalidLines.isEmpty {
-            let first = parsed.invalidLines[0]
-            showDictionaryResult("Invalid replacement line (use wrong -> right): \(first)", isError: true)
-            return
-        }
-
-        let payload = WhisperDictionary(words: words, replacements: parsed.replacements)
-        showDictionaryResult("Saving…")
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let saved = try await self.actions.saveDictionary(payload)
-                self.wordsTextView.string = WhisperDictionary.formatWords(saved.words)
-                self.replacementsTextView.string = WhisperDictionary.formatReplacements(saved.replacements)
-                self.showDictionaryResult(Self.dictionarySummary(saved, prefix: "Saved"))
-            } catch let error as WhisperError {
-                self.showDictionaryResult(Self.dictionaryErrorMessage(error), isError: true)
-            } catch {
-                self.showDictionaryResult("Could not save dictionary", isError: true)
-            }
-        }
-    }
-
-    private static func dictionarySummary(_ dict: WhisperDictionary, prefix: String) -> String {
-        let w = dict.words.count == 1 ? "1 word" : "\(dict.words.count) words"
-        let r = dict.replacements.count == 1 ? "1 replacement" : "\(dict.replacements.count) replacements"
-        return "\(prefix): \(w), \(r)"
-    }
-
-    private static func dictionaryErrorMessage(_ error: WhisperError) -> String {
-        if case .httpStatus(404) = error {
-            return "Server does not support /dictionary yet (update whisper-service)"
-        }
-        return error.userMessage
+        dictionary.reload()
     }
 
     @objc private func checkServer() {
         showServerResult("Checking…")
         Task { [weak self] in
             guard let self else { return }
-            let line = await self.actions.checkServer()
+            let line = await self.controller.checkServer()
             self.showServerResult(line)
         }
     }
@@ -441,6 +360,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     // MARK: - NSWindowDelegate
 
     func windowWillClose(_ notification: Notification) {
+        isOpen = false
         permissionPollTimer?.invalidate()
         permissionPollTimer = nil
         onClose()
@@ -480,6 +400,102 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         line.translatesAutoresizingMaskIntoConstraints = false
         line.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
         return line
+    }
+}
+
+/// Owns the editable controls and the single request/reply path for GET and PUT.
+@MainActor
+private final class DictionarySection: NSObject, NSTextViewDelegate {
+    private let controller: DictationController
+    private var editor = DictionaryEditor()
+    private let undo = UndoManager()
+    let words = DictionarySection.makePlainTextView()
+    let replacements = DictionarySection.makePlainTextView()
+    let result = NSTextField(labelWithString: "")
+    lazy var saveButton = NSButton(title: "Save Dictionary", target: self, action: #selector(save))
+    lazy var reloadButton = NSButton(title: "Reload", target: self, action: #selector(reload))
+
+    init(controller: DictationController) {
+        self.controller = controller
+        super.init()
+        words.delegate = self
+        replacements.delegate = self
+        result.font = .systemFont(ofSize: 11)
+        result.lineBreakMode = .byWordWrapping
+        result.maximumNumberOfLines = 2
+        render()
+    }
+
+    private var server: String { controller.config.serverBaseURLString }
+
+    func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
+    func textDidChange(_ notification: Notification) {
+        editor.edit(words: words.string, replacements: replacements.string)
+    }
+
+    @objc func reload() {
+        // Undo must not reintroduce a previous server's terms either.
+        undo.removeAllActions()
+        let request = editor.load(from: server)
+        run(request)
+    }
+
+    @objc private func save() {
+        guard let request = editor.save(to: server) else {
+            render()
+            return
+        }
+        run(request)
+    }
+
+    private func run(_ request: DictionaryEditor.Request) {
+        render()
+        Task { [weak self] in
+            guard let self, editor.isCurrent(request, on: server) else { return }
+            let reply: Result<WhisperDictionary, Error>
+            do {
+                if let payload = request.payload {
+                    reply = .success(try await controller.saveDictionary(payload))
+                } else {
+                    reply = .success(try await controller.fetchDictionary())
+                }
+            } catch {
+                reply = .failure(error)
+            }
+            editor.finish(request, on: server, with: reply)
+            render()
+        }
+    }
+
+    private func render() {
+        words.isEditable = editor.canEdit
+        replacements.isEditable = editor.canEdit
+        saveButton.isEnabled = editor.canSave
+        reloadButton.isEnabled = !editor.canEdit || editor.canSave
+        if words.string != editor.words { words.string = editor.words }
+        if replacements.string != editor.replacements { replacements.string = editor.replacements }
+        result.stringValue = editor.message
+        result.textColor = editor.isError ? .systemRed : .secondaryLabelColor
+        result.isHidden = editor.message.isEmpty
+    }
+
+    private static func makePlainTextView() -> NSTextView {
+        let view = NSTextView()
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        view.textContainerInset = NSSize(width: 4, height: 4)
+        view.isHorizontallyResizable = false
+        view.isVerticallyResizable = true
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        return view
     }
 }
 
