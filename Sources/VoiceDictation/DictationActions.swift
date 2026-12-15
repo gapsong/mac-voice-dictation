@@ -39,6 +39,10 @@ final class DictationActions {
 
     // MARK: - Config mutations
 
+    func setLocalLog(_ enabled: Bool) {
+        controller.updateConfig { $0.keepLocalLog = enabled }
+    }
+
     func setLivePreview(_ enabled: Bool) {
         controller.updateConfig { $0.livePreview = enabled }
     }

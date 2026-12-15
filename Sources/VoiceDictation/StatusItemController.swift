@@ -66,6 +66,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let dictionary = NSMenuItem(title: "Edit Dictionary…", action: #selector(openStatusWindow), keyEquivalent: "")
         dictionary.target = self
         menu.addItem(dictionary)
+        let log = NSMenuItem(title: "Show Dictation Log", action: #selector(showLog), keyEquivalent: "")
+        log.target = self
+        menu.addItem(log)
 
         menu.addItem(.separator())
 
@@ -181,6 +184,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     @objc private func openStatusWindow() {
         openSettings()
+    }
+
+    @objc private func showLog() {
+        NSWorkspace.shared.activateFileViewerSelecting([HoldLog.folder])
     }
 
     @objc private func checkServer() {

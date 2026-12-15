@@ -84,6 +84,49 @@ struct WhisperClientBehaviorTests {
         return WhisperClient(baseURL: baseURL, session: session)
     }
 
+    @Test @MainActor func logDistinguishesFailedGateChecksDraftsAndRejectedFinal() async throws {
+        let ready = Data(#"{"state":"ready"}"#.utf8)
+        let client = makeClient([
+            (200, Data(#"{"state":"sleeping"}"#.utf8)),
+            (200, ready), (200, Data(#"{"text":"  Draft  "}"#.utf8)),
+            (200, ready), (503, Data()),
+            (200, Data(#"{"text":"Subtitles by the community.","ms":74}"#.utf8)),
+        ])
+        let hold = HoldTrace(hotkey: "F13", baseURL: baseURL, device: { .init(name: nil, uid: nil) })
+        let samples = [Int16](repeating: 0, count: 16000)
+        let preview = LivePreviewScheduler(
+            trace: hold, snapshot: { samples },
+            request: { await client.preview(samples: $0, language: .auto, trace: hold) }, display: { _ in }
+        )
+        preview.start(interval: .three)
+        await preview.tick()?.value
+        #expect(hold.record.preview.requestsSent == 0)
+        let tick = try #require(preview.tick())
+        #expect(preview.tick() == nil)
+        await tick.value
+        #expect(hold.record.preview.requestsSent == 1)
+        #expect(hold.record.preview.skippedBusyTicks == 1)
+        #expect(hold.record.preview.repliesShown == 1)
+        #expect(hold.record.preview.lastText == "Draft")
+        hold.release(committed: true, reason: "key_up", samples: samples)
+        await FinalTranscription.start(
+            preview: preview, samples: samples, client: client, language: .auto, trace: hold,
+            status: { hold.status($0) }, insert: { _ in Issue.record("Rejected text was pasted") },
+            failure: { #expect($0 as? WhisperError == .emptyText) }
+        ).value
+        let final = hold.record.final
+        #expect(final.requestSent && !final.inserted)
+        #expect(final.wavBytes == 32044)
+        #expect(final.attempts == 2)
+        #expect(final.httpStatus == 200)
+        #expect(final.serverMs == 74)
+        #expect(final.rawText == "Subtitles by the community.")
+        #expect(final.filterVerdict == "rejected")
+        #expect(final.matchedPattern == "subtitle_credit_en")
+        #expect(final.error == "emptyText")
+        #expect(final.userMessage == WhisperError.emptyText.userMessage)
+    }
+
     @Test @MainActor func releaseWhilePreviewIsPendingPastesOnlyFullFinal() async throws {
         let ready = Data(#"{"state":"ready"}"#.utf8)
         let client = makeClient([

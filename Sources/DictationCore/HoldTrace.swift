@@ -1,0 +1,216 @@
+import Foundation
+
+/// Value snapshot. Only the writer touches PCM or serializes the record.
+struct HoldRecord: Encodable, Sendable {
+    let event = "hold"
+    let holdId = UUID()
+    let startedAt: Date
+    var endedAt: Date?
+    let pid: Int32
+    let bundlePath: String
+    let hotkey: String
+    var committed = false
+    var endReason = "key_up"
+    var input = Input()
+    var server: Server
+    var preview = Preview()
+    var final = Final()
+    var timeline: [Transition] = []
+    var audioFile: String?
+
+    struct Input: Encodable, Sendable {
+        var deviceName: String?
+        var deviceUid: String?
+        var captureStartError: String?
+        var engineStopped = false
+        var configurationChanged = false
+        var sampleCount = 0
+        var durationS = 0.0
+        var peakDbfs = -120.0
+        var rmsDbfs = -120.0
+
+        static func levels(_ samples: [Int16]) -> (peak: Double, rms: Double) {
+            var peak = 0.0, sum = 0.0
+            for sample in samples {
+                let value = Double(sample) / 32768
+                peak = max(peak, abs(value))
+                sum += value * value
+            }
+            func db(_ value: Double) -> Double { 20 * log10(max(1e-6, value)) }
+            return (db(peak), db(sqrt(sum / Double(max(1, samples.count)))))
+        }
+    }
+
+    struct Server: Encodable, Sendable {
+        let hostPort: String
+        var readyAtKeyDown = false
+        var startReplyReceived = false
+        var warmUpWaited = false
+        var warmUpSeconds = 0.0
+    }
+
+    struct Preview: Encodable, Sendable {
+        var requestsSent = 0
+        var repliesShown = 0
+        var skippedBusyTicks = 0
+        var lastText: String?
+        var maxLatencyMs = 0
+    }
+
+    struct Final: Encodable, Sendable {
+        var requestSent = false
+        var wavBytes = 0
+        var attempts = 0
+        var httpStatus: Int?
+        var serverMs: Double?
+        var clientLatencyMs: Int?
+        var rawText: String?
+        var filterVerdict: String?
+        var matchedPattern: String?
+        var error: String?
+        var userMessage: String?
+        var inserted = false
+        var insertedCharCount = 0
+    }
+
+    struct Transition: Encodable, Sendable {
+        let tMsSinceStart: Int
+        let status: String
+    }
+}
+
+/// One identity per key-down. Async callbacks capture this trace, never the
+/// controller's current hold. A late draft cannot mutate a submitted snapshot.
+@MainActor
+public final class HoldTrace {
+    public struct Device: Sendable {
+        let name: String?
+        let uid: String?
+
+        public init(name: String?, uid: String?) {
+            self.name = name
+            self.uid = uid
+        }
+    }
+
+    private(set) var record: HoldRecord
+    private(set) var samples: [Int16] = []
+    let device: Task<Device, Never>
+    private let now: () -> TimeInterval
+    private let start: TimeInterval
+    private var gateStart: TimeInterval?
+    private var finalStart: TimeInterval?
+
+    public init(hotkey: String, baseURL: URL,
+                pid: Int32 = ProcessInfo.processInfo.processIdentifier,
+                bundlePath: String = Bundle.main.bundlePath,
+                startedAt: Date = Date(),
+                now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                device: @escaping @Sendable () -> Device) {
+        self.now = now
+        start = now()
+        let port = baseURL.port ?? (baseURL.scheme?.lowercased() == "https" ? 443 : 80)
+        record = HoldRecord(startedAt: startedAt, pid: pid, bundlePath: bundlePath, hotkey: hotkey,
+                            server: .init(hostPort: "\(baseURL.host ?? "unknown"):\(port)"))
+        self.device = Task.detached(priority: .userInitiated, operation: device)
+    }
+
+    private func milliseconds(since instant: TimeInterval) -> Int {
+        Int(((now() - instant) * 1000).rounded())
+    }
+
+    public func status(_ status: AppStatus) {
+        record.timeline.append(.init(tMsSinceStart: milliseconds(since: start), status: status.menuText))
+    }
+
+    public func captureFailed(_ reason: String) { record.input.captureStartError = reason }
+
+    public func release(committed: Bool, reason: String, samples: [Int16], endedAt: Date = Date(),
+                        engineStopped: Bool = false, configurationChanged: Bool = false) {
+        record.endedAt = endedAt
+        record.committed = committed
+        record.endReason = reason
+        record.input.engineStopped = engineStopped
+        record.input.configurationChanged = configurationChanged
+        record.input.sampleCount = samples.count
+        record.input.durationS = Double(samples.count) / Double(WavEncoder.defaultSampleRate)
+        self.samples = samples
+    }
+
+    public func startReply(ready: Bool) {
+        record.server.startReplyReceived = true
+        record.server.readyAtKeyDown = ready
+    }
+
+    func beginGate() { gateStart = now() }
+
+    func endGate(waited: Bool) {
+        guard waited, let gateStart else { return }
+        record.server.warmUpWaited = true
+        record.server.warmUpSeconds = now() - gateStart
+    }
+
+    func previewBusy() { record.preview.skippedBusyTicks += 1 }
+
+    func previewSent() -> TimeInterval? {
+        guard !Task.isCancelled else { return nil }
+        record.preview.requestsSent += 1
+        return now()
+    }
+
+    func previewFinished(since sent: TimeInterval) {
+        record.preview.maxLatencyMs = max(record.preview.maxLatencyMs, milliseconds(since: sent))
+    }
+
+    func previewShown(_ text: String) {
+        record.preview.repliesShown += 1
+        record.preview.lastText = text
+    }
+
+    func attempt(bytes: Int) {
+        if finalStart == nil { finalStart = now() }
+        record.final.requestSent = true
+        record.final.wavBytes = bytes
+        record.final.attempts += 1
+        record.final.httpStatus = nil
+    }
+
+    func received(status: Int) { record.final.httpStatus = status }
+
+    func decoded(_ response: TranscribeResponse, pattern: String?) {
+        record.final.rawText = response.text
+        record.final.serverMs = response.ms
+        record.final.filterVerdict = pattern == nil ? "accepted" : "rejected"
+        record.final.matchedPattern = pattern
+    }
+
+    func completed(error: Error? = nil) {
+        if let finalStart { record.final.clientLatencyMs = milliseconds(since: finalStart) }
+        guard let error else { return }
+        if let whisper = error as? WhisperError {
+            record.final.error = whisper.caseName
+            record.final.userMessage = whisper.userMessage
+        } else {
+            record.final.error = String(describing: type(of: error))
+            record.final.userMessage = "Transcription failed"
+        }
+    }
+
+    public func inserted(_ text: String) {
+        record.final.inserted = true
+        record.final.insertedCharCount = text.count
+    }
+}
+
+private extension WhisperError {
+    var caseName: String {
+        switch self {
+        case .backendDown: return "backendDown"
+        case .notReady: return "notReady"
+        case .emptyText: return "emptyText"
+        case .httpStatus: return "httpStatus"
+        case .decoding: return "decoding"
+        case .unreachable: return "unreachable"
+        }
+    }
+}

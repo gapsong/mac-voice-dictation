@@ -8,6 +8,7 @@ public enum FinalTranscription {
     public static func start(
         preview: LivePreviewScheduler?, samples: [Int16],
         client: WhisperClient, language: WhisperLanguage,
+        trace: HoldTrace? = nil,
         encode: @escaping @Sendable ([Int16]) throws -> Data = { try WavEncoder.encode(samples: $0) },
         status: @escaping (AppStatus) -> Void,
         insert: @escaping (String) -> Void,
@@ -21,14 +22,20 @@ public enum FinalTranscription {
                 var warming = false
                 // Keep the existing bounded warm-up gate. If it expires, the
                 // final attempt still has the normal 500/503 retry budget.
-                await client.waitUntilReady {
+                trace?.beginGate()
+                let ready = await client.waitUntilReady {
                     warming = true
                     status(.warmingUp)
                 }
+                guard !Task.isCancelled else { return }
+                trace?.endGate(waited: warming || !ready)
                 if warming { status(.transcribing) }
-                let result = try await client.transcribe(wavData: wav, language: language)
+                let result = try await client.transcribe(wavData: wav, language: language, trace: trace)
+                guard !Task.isCancelled else { return }
+                trace?.completed()
                 insert(result.text)
             } catch {
+                trace?.completed(error: error)
                 failure(error)
             }
         }

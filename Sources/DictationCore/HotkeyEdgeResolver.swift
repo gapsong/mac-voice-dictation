@@ -36,6 +36,8 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
     /// The trigger currently holding the recording open, if any.
     public private(set) var heldTrigger: HotkeyTrigger?
 
+    public var heldHotkey: HotkeyConfig? { hotkeys.first { $0.trigger == heldTrigger } }
+
     private var hotkeys: [HotkeyConfig]
 
     public init(hotkeys: [HotkeyConfig]) {

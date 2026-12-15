@@ -13,6 +13,7 @@ The code is split in two modules, so that everything worth testing can be tested
   - `WhisperModels`: the response types.
   - `AppConfig` and `ConfigStore`: the settings, stored as one JSON blob in `UserDefaults`.
   - `AppStatus`: the one shared state enum.
+  - `HoldTrace` and `HoldLog`: per-press diagnostics and local storage.
   - `OverlayViewModel`: maps `AppStatus` to the overlay's label, accent and pulse, plus the auto-hide timing.
   - `LivePreviewScheduler`: single-flight draft requests during a hold.
   - `HotkeyEdgeResolver`: the hold-to-talk state machine over the set of armed hotkeys.
@@ -54,6 +55,19 @@ The HUD measures a wrapped suffix in a separate cell, sets the visible text once
 Release or cancellation clears the draft and cancels both tasks. Each request's cancellation flag identifies a superseded generation even if the server replies late.
 On committed release, `FinalTranscription` switches to “Transcribing…” synchronously and encodes the complete PCM buffer off the main thread. It never waits for a draft.
 Cancellation may not stop inference already in progress. The request timeout is `max(30, 0.25 × audio seconds + 10)` seconds: the upper observed processing rate plus room for a pending preview and transport. A three-minute recording gets 55 seconds.
+
+## Local hold log
+
+With `AppConfig.keepLocalLog` enabled (default, also for older settings), **Show Dictation Log** reveals `~/Library/Logs/VoiceDictation/`. `holds.jsonl` is UTF-8 JSON Lines. Its transcripts and `audio/` WAVs are **plain, local files**, never uploaded by the logger. This does not change the configured transcription destination. Uncheck **Keep a local dictation log** in Settings to discard active traces and stop new writes, then delete the folder in Finder to remove earlier records.
+
+- `app_start` identifies the PID, bundle path, version and other running instances with the same bundle ID. A duplicate also writes `app_exit_duplicate` before terminating without a tap.
+- `hold` identifies the UUID, process, bundle, hotkey, UTC millisecond start/end, debounce decision and end reason. `ended_at` marks release or cancellation, not completion. `timeline` uses monotonic milliseconds from the start through the final controller status. A press while busy gets a separate trace, never the previous hold's result.
+- `input` reports the default device name and UID queried at key-down, capture errors, configuration notifications and whether the engine was already stopped at release. No automatic recovery. Levels use mono 16 kHz Int16 samples divided by 32768, with a −120 dBFS floor. Check `sample_count` and `duration_s` before interpreting silence.
+- `server.host_port` excludes credentials and URL paths. `ready_at_key_down` is the readiness reported by the existing `/start` request; `start_reply_received: false` means unknown, not evidence of a cold model. `warm_up_seconds` measures the final health gate if waiting was needed.
+- `preview` counts actual transcription attempts (not health probes), displayed replies and busy ticks. It retains only the last displayed text and maximum completed request latency. The final does not wait for a draft.
+- `final` includes WAV bytes sent, attempts, last HTTP status, server `ms` as `server_ms`, client latency including retries, raw text before trimming, filter verdict and matched pattern (`empty_normalized` includes empty replies), error case and user message. `inserted` and character count describe a posted paste, not confirmation from another app. Optional fields are omitted when unavailable.
+
+`HoldLog` chains background jobs for level calculation, WAV retention, encoding and writes. A cross-process lock covers rotation and append. Before a line would exceed 5 MB, `holds.jsonl` replaces `holds.jsonl.1`. Only committed holds without insertion save `audio/<hold_id>.wav` (`audio_file`); zero samples produce a header-only WAV. Keep the 20 newest by modification time, independent of JSON rotation. A write failure reports once via the `HoldLog` system logger, never as dictation status.
 
 ## Hotkeys
 

@@ -24,43 +24,48 @@ public enum SilenceArtifactFilter {
     ///
     /// Anchored end to end on purpose: "Das lief im ZDF" is real speech that
     /// merely mentions a broadcaster, and has to survive.
-    private static let patterns: [String] = [
+    private static let patterns: [(String, String)] = [
         // German subtitle credits. Broadcaster, wording and year all vary
         // ("Untertitelung des ZDF, 2020", "Untertitel im Auftrag des ZDF,
         // 2021", "Untertitelung für funk, 2017", "Untertitel von Stephanie
         // Geiges"), but they all open with the same word - which no real
         // dictation does.
-        #"^untertitel\w*\b.*$"#,
+        ("subtitle_credit_de", #"^untertitel\w*\b.*$"#),
         // English subtitle credits.
-        #"^subtitle[sd]?\b.*$"#,
-        #"^subtitling by\b.*$"#,
-        #"^transcription by\b.*$"#,
+        ("subtitle_credit_en", #"^subtitle[sd]?\b.*$"#),
+        ("subtitling_credit", #"^subtitling by\b.*$"#),
+        ("transcription_credit", #"^transcription by\b.*$"#),
         // "for watching" is what makes this an outro rather than a plain
         // "Thank you.", which stays.
-        #"^thank(s| you)? for watching\b.*$"#,
-        #"^amara org( community)?$"#,
+        ("watching_outro", #"^thank(s| you)? for watching\b.*$"#),
+        ("community_credit", #"^amara org( community)?$"#),
         // Copyright stings, but only when a broadcaster follows - "copyright"
         // alone can be real dictation.
-        #"^copyright\b.*\b(zdf|ard|wdr|swr|ndr|br|mdr|rbb|arte|orf|srf|bbc|cnn)\b.*$"#,
+        ("copyright", #"^copyright\b.*\b(zdf|ard|wdr|swr|ndr|br|mdr|rbb|arte|orf|srf|bbc|cnn)\b.*$"#),
         // Bracketed or musical sound cues, which are never speech. The
         // brackets and notes are stripped by `normalize`, so match the bare word.
-        #"^(musik|music|applaus|applause|lachen|laughter|silence|stille|rauschen|noise|blank audio)$"#,
+        ("sound_cue", #"^(musik|music|applaus|applause|lachen|laughter|silence|stille|rauschen|noise|blank audio)$"#),
     ]
 
-    private static let expressions: [NSRegularExpression] = patterns.compactMap {
-        try? NSRegularExpression(pattern: $0, options: [])
+    private static let expressions: [(name: String, regex: NSRegularExpression)] = patterns.compactMap { name, pattern in
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        return (name, regex)
     }
 
     /// True when the transcription carries no real speech and should be
     /// dropped instead of pasted.
     public static func isArtifact(_ text: String) -> Bool {
+        matchingPattern(text) != nil
+    }
+
+    public static func matchingPattern(_ text: String) -> String? {
         let normalized = normalize(text)
-        guard !normalized.isEmpty else { return true }
+        guard !normalized.isEmpty else { return "empty_normalized" }
 
         let range = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-        return expressions.contains {
-            $0.firstMatch(in: normalized, options: [], range: range) != nil
-        }
+        return expressions.first {
+            $0.regex.firstMatch(in: normalized, options: [], range: range) != nil
+        }?.name
     }
 
     /// Lowercased, punctuation-free, single-spaced form, so a pattern does not

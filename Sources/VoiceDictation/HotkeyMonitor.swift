@@ -19,11 +19,11 @@ import DictationCore
 final class HotkeyMonitor {
 
     /// Called on the main queue when a hotkey is pressed.
-    var onPressStart: (() -> Void)?
+    var onPressStart: ((_ key: String, _ startedAt: Date) -> Void)?
     /// Called on the main queue when it is released. `committed` is false when
     /// the hold was shorter than the debounce (an accidental tap), so the
     /// controller can cancel instead of firing an empty transcribe request.
-    var onPressEnd: ((_ committed: Bool) -> Void)?
+    var onPressEnd: ((_ committed: Bool, _ reason: String, _ endedAt: Date) -> Void)?
 
     private var resolver: HotkeyEdgeResolver
     /// Minimum hold to count as intentional; shorter taps are ignored.
@@ -98,7 +98,8 @@ final class HotkeyMonitor {
     /// may no longer be watched and its release would never arrive.
     func update(hotkeys: [HotkeyConfig]) {
         guard resolver.update(hotkeys: hotkeys) else { return }
-        DispatchQueue.main.async { [weak self] in self?.onPressEnd?(false) }
+        let end = Date()
+        DispatchQueue.main.async { [weak self] in self?.onPressEnd?(false, "cancel", end) }
     }
 
     // MARK: - Event handling
@@ -118,10 +119,13 @@ final class HotkeyMonitor {
         switch outcome {
         case .began:
             pressStartedAt = CFAbsoluteTimeGetCurrent()
-            DispatchQueue.main.async { [weak self] in self?.onPressStart?() }
+            let key = resolver.heldHotkey?.displayName ?? "unknown"
+            let start = Date(timeIntervalSinceReferenceDate: pressStartedAt)
+            DispatchQueue.main.async { [weak self] in self?.onPressStart?(key, start) }
         case .ended:
-            let committed = CFAbsoluteTimeGetCurrent() - pressStartedAt >= debounce
-            DispatchQueue.main.async { [weak self] in self?.onPressEnd?(committed) }
+            let end = Date()
+            let committed = end.timeIntervalSinceReferenceDate - pressStartedAt >= debounce
+            DispatchQueue.main.async { [weak self] in self?.onPressEnd?(committed, "key_up", end) }
         case .ignored:
             break
         }

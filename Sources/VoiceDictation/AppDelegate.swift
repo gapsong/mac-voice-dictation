@@ -18,24 +18,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A second bundle (e.g. a development build) must not arm a second tap.
-        if let id = Bundle.main.bundleIdentifier,
-           let existing = NSRunningApplication.runningApplications(withBundleIdentifier: id)
-            .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }) {
+        let store = UserDefaultsConfigStore()
+        let holdLog = HoldLog(enabled: store.load().keepLocalLog)
+        let others = Bundle.main.bundleIdentifier.map { id in
+            NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated }
+        } ?? []
+        holdLog.launch(otherInstances: others.map {
+            AppInstance(pid: $0.processIdentifier, bundlePath: $0.bundleURL?.path ?? "unknown")
+        })
+        if let existing = others.first {
             existing.activate(options: [])
-            NSApp.terminate(nil)
+            Task {
+                await holdLog.flush()
+                NSApp.terminate(nil)
+            }
             return
         }
         installEditMenu()
 
-        let store = UserDefaultsConfigStore()
-        controller = DictationController(store: store)
+        controller = DictationController(store: store, holdLog: holdLog)
 
         hotkeyMonitor = HotkeyMonitor(hotkeys: controller.config.hotkeys)
-        hotkeyMonitor.onPressStart = { [weak self] in
-            self?.controller.beginRecording()
+        hotkeyMonitor.onPressStart = { [weak self] key, start in
+            self?.controller.beginRecording(hotkey: key, startedAt: start)
         }
-        hotkeyMonitor.onPressEnd = { [weak self] committed in
-            self?.controller.endRecording(committed: committed)
+        hotkeyMonitor.onPressEnd = { [weak self] committed, reason, end in
+            self?.controller.endRecording(committed: committed, reason: reason, endedAt: end)
         }
 
         actions = DictationActions(controller: controller, hotkeyMonitor: hotkeyMonitor)
@@ -135,12 +144,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// already running opens the status window - the "click the app again to get
     /// its window" behaviour that makes the app reachable past the notch.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        showSettingsWindow()
+        if settingsWindow != nil { showSettingsWindow() }
         return true
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        hotkeyMonitor?.stop()
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let controller else { return .terminateNow } // duplicate launch
+        hotkeyMonitor.stop()
+        controller.cancelForExit()
+        Task {
+            await controller.holdLog.flush()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     /// SPM apps have no MainMenu.nib, so standard Cmd+C/V/X/A/Z/W shortcuts in
