@@ -60,11 +60,15 @@ public final class HoldLog {
     public func submit(_ trace: HoldTrace?) {
         guard enabled, let trace else { return }
         let snapshot = trace.record, samples = trace.samples, device = trace.device
+        let captureDevice = trace.captureDevice
         enqueue { [generation] files in
             var record = snapshot
             let source = await device.value
             record.input.deviceName = source.name
             record.input.deviceUid = source.uid
+            let capture = await captureDevice?.value
+            record.input.captureDeviceName = capture?.name
+            record.input.captureDeviceUid = capture?.uid
             let levels = await files.levels(samples)
             record.input.peakDbfs = levels.peak
             record.input.rmsDbfs = levels.rms
@@ -102,8 +106,8 @@ private actor LogFiles {
         self.sizeLimit = sizeLimit
     }
 
-    func levels(_ samples: [Int16]) -> (peak: Double, rms: Double) {
-        HoldRecord.Input.levels(samples)
+    func levels(_ samples: [Int16]) -> AudioLevel {
+        AudioLevel(samples)
     }
 
     func write(_ snapshot: HoldRecord, samples: [Int16]) throws {

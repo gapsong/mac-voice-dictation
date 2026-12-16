@@ -214,7 +214,8 @@ public final class WhisperClient: Sendable {
     public func preview(samples: [Int16], language: WhisperLanguage, trace: HoldTrace? = nil) async -> String? {
         guard !Task.isCancelled, await isReadyNow(), !Task.isCancelled else { return nil }
         let window = samples.count > Self.previewWindowSamples ? Self.previewSnapshot(samples) : samples
-        guard let wav = try? WavEncoder.encode(samples: window), !Task.isCancelled else { return nil }
+        let audio = LevelNormalizer.whisper.normalize(window)
+        guard let wav = try? WavEncoder.encode(samples: audio.samples), !Task.isCancelled else { return nil }
         let sent = await trace?.previewSent()
         guard !Task.isCancelled else { return nil }
         let result = try? await transcribeOnce(wavData: wav, language: language)

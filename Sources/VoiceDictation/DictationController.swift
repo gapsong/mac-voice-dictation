@@ -60,8 +60,9 @@ final class DictationController {
             if available { status = .error(Self.invalidServer) }
             return
         }
+        let defaultID = AudioCapture.defaultDeviceID()
         let pressed = holdLog.enabled ? HoldTrace(hotkey: hotkey, baseURL: client.baseURL, startedAt: startedAt) {
-            AudioCapture.defaultDevice()
+            AudioCapture.device(defaultID)
         } : nil
         holds.press(pressed, busy: available ? nil : status)
         guard available else { return }
@@ -78,7 +79,7 @@ final class DictationController {
         }
 
         do {
-            try audio.start()
+            try audio.start(defaultDeviceID: defaultID, trace: pressed)
         } catch {
             pressed?.captureFailed(String(describing: error))
             status = .error("Mic unavailable")

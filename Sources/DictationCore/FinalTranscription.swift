@@ -18,7 +18,11 @@ public enum FinalTranscription {
         status(.transcribing)
         return Task {
             do {
-                let wav = try await Task.detached(priority: .userInitiated) { try encode(samples) }.value
+                let (wav, gainDb) = try await Task.detached(priority: .userInitiated) {
+                    let audio = LevelNormalizer.whisper.normalize(samples)
+                    return (try encode(audio.samples), audio.gainDb)
+                }.value
+                trace?.appliedGain(gainDb)
                 var warming = false
                 // Keep the existing bounded warm-up gate. If it expires, the
                 // final attempt still has the normal 500/503 retry budget.

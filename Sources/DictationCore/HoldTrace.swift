@@ -21,24 +21,16 @@ struct HoldRecord: Encodable, Sendable {
     struct Input: Encodable, Sendable {
         var deviceName: String?
         var deviceUid: String?
+        var captureDeviceName: String?
+        var captureDeviceUid: String?
         var captureStartError: String?
         var engineStopped = false
         var configurationChanged = false
         var sampleCount = 0
         var durationS = 0.0
-        var peakDbfs = -120.0
-        var rmsDbfs = -120.0
-
-        static func levels(_ samples: [Int16]) -> (peak: Double, rms: Double) {
-            var peak = 0.0, sum = 0.0
-            for sample in samples {
-                let value = Double(sample) / 32768
-                peak = max(peak, abs(value))
-                sum += value * value
-            }
-            func db(_ value: Double) -> Double { 20 * log10(max(1e-6, value)) }
-            return (db(peak), db(sqrt(sum / Double(max(1, samples.count)))))
-        }
+        var peakDbfs = AudioLevel.silence
+        var rmsDbfs = AudioLevel.silence
+        var gainDb: Double?
     }
 
     struct Server: Encodable, Sendable {
@@ -96,6 +88,7 @@ public final class HoldTrace {
     private(set) var record: HoldRecord
     private(set) var samples: [Int16] = []
     let device: Task<Device, Never>
+    private(set) var captureDevice: Task<Device, Never>?
     private let now: () -> TimeInterval
     private let start: TimeInterval
     private var gateStart: TimeInterval?
@@ -122,6 +115,12 @@ public final class HoldTrace {
     public func status(_ status: AppStatus) {
         record.timeline.append(.init(tMsSinceStart: milliseconds(since: start), status: status.menuText))
     }
+
+    public func capturedBy(_ device: @escaping @Sendable () -> Device) {
+        captureDevice = Task.detached(priority: .userInitiated, operation: device)
+    }
+
+    func appliedGain(_ db: Double) { record.input.gainDb = db }
 
     public func captureFailed(_ reason: String) { record.input.captureStartError = reason }
 
