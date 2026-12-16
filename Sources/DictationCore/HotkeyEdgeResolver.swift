@@ -97,28 +97,18 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
         if down.contains(held) { return .keepHolding }
         heldTrigger = nil
         if case .modifierKey = held { recoveredModifier = held }
-        return .end(committed: duration >= debounce)
+        return .end(committed: Self.commits(heldFor: duration, debounce: debounce))
+    }
+
+    package static func commits(heldFor duration: TimeInterval, debounce: TimeInterval) -> Bool {
+        duration >= debounce
     }
 
     public mutating func resolve(_ event: Event, isDown: ((HotkeyTrigger) -> Bool)? = nil) -> Outcome {
         let previous = down
         switch event {
         case let .flagsChanged(flags, code):
-            // Track side keys even while unarmed. Their sibling shares the
-            // aggregate flag, so only events for this key code flip its state.
-            let side = HotkeyTrigger.modifierKey(keyCode: code)
-            // A release between re-enable and sampling may also be queued.
-            // Don't toggle that duplicate release into a new recording.
-            if recoveredModifier == side, let isDown {
-                recoveredModifier = nil
-                if isDown(side) { down.insert(side) } else { down.remove(side) }
-            } else if !down.insert(side).inserted {
-                down.remove(side)
-            }
-            for mask in flagMasks {
-                if flags & mask == 0 { down.remove(.modifierFlag(mask: mask)) }
-                else { down.insert(.modifierFlag(mask: mask)) }
-            }
+            updateModifiers(flags: flags, side: .modifierKey(keyCode: code), isDown: isDown)
         case let .keyDown(code):
             let key = HotkeyTrigger.regularKey(keyCode: code)
             guard hotkeys.contains(where: { $0.trigger == key }) else { return .ignored }
@@ -127,15 +117,37 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
             down.remove(.regularKey(keyCode: code))
         }
 
+        let (owner, edge) = resolveOwner(previous: previous)
+        heldTrigger = owner
+        return edge
+    }
+
+    // Only a fresh edge may acquire ownership. Releasing the owner never
+    // transfers the hold, even if the event also raised a different flag.
+    private func resolveOwner(previous: Set<HotkeyTrigger>) -> (HotkeyTrigger?, Outcome) {
         if let held = heldTrigger {
-            guard !down.contains(held) else { return .ignored }
-            heldTrigger = nil
-            return .ended
+            return down.contains(held) ? (held, .ignored) : (nil, .ended)
         }
-        for key in hotkeys where down.contains(key.trigger) && !previous.contains(key.trigger) {
-            heldTrigger = key.trigger
-            return .began
+        let owner = hotkeys.first { down.contains($0.trigger) && !previous.contains($0.trigger) }
+        return (owner?.trigger, owner == nil ? .ignored : .began)
+    }
+
+    private mutating func updateModifiers(flags: UInt64, side: HotkeyTrigger,
+                                          isDown: ((HotkeyTrigger) -> Bool)?) {
+        // Siblings share a flag. Toggle only the reported side, even when
+        // unarmed, unless a queued release needs a fresh physical reading.
+        if recoveredModifier == side, let isDown {
+            recoveredModifier = nil
+            set(side, pressed: isDown(side))
+        } else {
+            down.formSymmetricDifference([side])
         }
-        return .ignored
+        for mask in flagMasks {
+            set(.modifierFlag(mask: mask), pressed: flags & mask != 0)
+        }
+    }
+
+    private mutating func set(_ trigger: HotkeyTrigger, pressed: Bool) {
+        if pressed { down.insert(trigger) } else { down.remove(trigger) }
     }
 }

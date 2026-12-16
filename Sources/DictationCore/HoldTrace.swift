@@ -244,20 +244,37 @@ public struct HoldState {
         case discard
         case failed(String)
         case transcribe(WhisperClient)
+
+        static func resolve(client: WhisperClient?, committed: Bool, engineStopped: Bool,
+                            samples: [Int16]) -> Self {
+            guard committed, let client else { return .discard }
+            if engineStopped { return .failed("Microphone stopped during recording") }
+            if samples.isEmpty { return .failed("No audio captured") }
+            return .transcribe(client)
+        }
+
+        // Releasing a busy or denied press must not clear somebody else's status.
+        package func terminalStatus(from status: AppStatus) -> AppStatus? {
+            switch self {
+            case .discard: return status == .recording ? .idle : nil
+            case .failed(let reason): return .error(reason)
+            case .transcribe: return nil
+            }
+        }
     }
 
     public mutating func release(committed: Bool, reason: String, samples: [Int16], endedAt: Date = Date(),
                                  engineStopped: Bool = false, configurationChanged: Bool = false) -> Release {
         pressed?.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
                          engineStopped: engineStopped, configurationChanged: configurationChanged)
-        guard let client = recordingClient else { return .discard }
+        let outcome = Release.resolve(client: recordingClient, committed: committed,
+                                      engineStopped: engineStopped, samples: samples)
         recordingClient = nil
-        guard committed else { return .discard }
-        if engineStopped { return .failed("Microphone stopped during recording") }
-        if samples.isEmpty { return .failed("No audio captured") }
-        processing = pressed
-        pressed = nil
-        return .transcribe(client)
+        if case .transcribe = outcome {
+            processing = pressed
+            pressed = nil
+        }
+        return outcome
     }
 
     public mutating func finishPress() { pressed = nil }

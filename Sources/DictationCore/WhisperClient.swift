@@ -231,27 +231,19 @@ public final class WhisperClient: Sendable {
         language: WhisperLanguage,
         trace: HoldTrace? = nil
     ) async throws -> TranscribeResponse {
-        var backoff: UInt64 = 500_000_000
-        for attempt in 0..<WhisperClient.maxTranscribeAttempts {
+        // One initial attempt plus one retry per delay. A draft calls
+        // transcribeOnce directly and never consumes this budget.
+        var delays = [UInt64(500_000_000), 1_000_000_000, 2_000_000_000].makeIterator()
+        while true {
             do {
                 await trace?.attempt(bytes: wavData.count)
                 return try await transcribeOnce(wavData: wavData, language: language, trace: trace)
             } catch WhisperError.notReady {
-                if attempt == WhisperClient.maxTranscribeAttempts - 1 {
-                    throw WhisperError.notReady
-                }
+                guard let backoff = delays.next() else { throw WhisperError.notReady }
                 try? await Task.sleep(nanoseconds: backoff)
-                backoff = min(backoff * 2, 4_000_000_000)
             }
         }
-        // Unreachable (the loop either returns or throws), but keeps the
-        // compiler happy about exhaustiveness.
-        throw WhisperError.notReady
     }
-
-    /// Total attempts (initial + retries) `transcribe` makes on a not-ready
-    /// backend before surfacing `.notReady`.
-    static let maxTranscribeAttempts = 4
 
     private func transcribeOnce(
         wavData: Data,
@@ -269,15 +261,7 @@ public final class WhisperClient: Sendable {
             throw WhisperError.decoding
         }
         await trace?.received(status: http.statusCode)
-        // A transcribe before the model has finished loading fails server-side.
-        // Map 502 to backendDown; 500 and 503 are the transient not-ready race
-        // (the server 500s with "NoneType has no attribute transcribe" when the
-        // model is not yet loaded), which the retry loop above rides out.
-        if http.statusCode == 502 { throw WhisperError.backendDown }
-        if http.statusCode == 500 || http.statusCode == 503 { throw WhisperError.notReady }
-        guard (200..<300).contains(http.statusCode) else {
-            throw WhisperError.httpStatus(http.statusCode)
-        }
+        try Endpoint.transcription.check(http.statusCode)
 
         let decoded = try decode(TranscribeResponse.self, from: data)
         // Silence does not come back empty. Whisper answers it with subtitle
@@ -306,9 +290,20 @@ public final class WhisperClient: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw WhisperError.decoding
         }
-        if http.statusCode == 502 { throw WhisperError.backendDown }
-        guard (200..<300).contains(http.statusCode) else {
-            throw WhisperError.httpStatus(http.statusCode)
+        try Endpoint.standard.check(http.statusCode)
+    }
+
+    private enum Endpoint {
+        case standard, transcription
+
+        // Only /transcribe races model loading. A 502 always means backend down.
+        func check(_ status: Int) throws {
+            switch (self, status) {
+            case (_, 200..<300): return
+            case (_, 502): throw WhisperError.backendDown
+            case (.transcription, 500), (.transcription, 503): throw WhisperError.notReady
+            default: throw WhisperError.httpStatus(status)
+            }
         }
     }
 

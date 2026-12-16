@@ -90,4 +90,45 @@ import Testing
         #expect(pending?.isCancelled == (count >= 12_800 ? true : nil))
         #expect(displayed == [nil])
     }
+
+    @Test(arguments: [
+        (AppStatus.idle, false, false, AppStatus.Press.needsPermission("Microphone")),
+        (.error("prior"), true, false, .needsPermission("Accessibility")),
+        (.needsPermission("Microphone"), true, true, .capture), (.idle, true, true, .capture),
+        (.recording, true, true, .busy), (.transcribing, false, false, .busy),
+        (.warmingUp, true, true, .busy), (.inserting, true, true, .busy),
+    ])
+    func admission(phase: AppStatus, mic: Bool, access: Bool, expected: AppStatus.Press) {
+        var probes: [String] = []
+        func probe(_ name: String, _ granted: Bool) -> Bool { probes.append(name); return granted }
+        let press = phase.resolvePress(microphone: probe("mic", mic), accessibility: probe("access", access))
+        #expect(press == expected)
+        #expect(probes == (expected == .busy ? [] : mic ? ["mic", "access"] : ["mic"]))
+    }
+
+    @Test(arguments: [
+        (AppStatus.recording, HoldState.Release.discard, AppStatus.idle as AppStatus?),
+        (.recording, .failed("stopped"), .error("stopped")),
+        (.needsPermission("Microphone"), .discard, nil), (.error("Mic unavailable"), .discard, nil),
+        (.transcribing, .discard, nil), (.warmingUp, .discard, nil), (.inserting, .discard, nil),
+    ])
+    func releaseStatus(phase: AppStatus, release: HoldState.Release, expected: AppStatus?) {
+        #expect(release.terminalStatus(from: phase) == expected)
+    }
+
+    @Test(arguments: [
+        (AppStatus.recording, AppStatus.FinalEvent.progress(.transcribing), AppStatus.FinalEffect.show(.transcribing)),
+        (.transcribing, .progress(.warmingUp), .show(.warmingUp)),
+        (.warmingUp, .progress(.transcribing), .show(.transcribing)),
+        (.transcribing, .reply(" \n"), .finish(.error("No speech detected"))),
+        (.transcribing, .reply("  One\nTwo \n"), .insert("One\nTwo")),
+        (.transcribing, .failed("offline"), .finish(.error("offline"))),
+        (.inserting, .pasteFailed, .finish(.error("Paste failed"))),
+        (.inserting, .pasteSettled, .finish(.idle)),
+        (.idle, .reply("late"), .ignore), (.recording, .reply("previous hold"), .ignore),
+        (.recording, .pasteSettled, .ignore), (.inserting, .reply("duplicate"), .ignore),
+    ])
+    func finalTransitions(phase: AppStatus, event: AppStatus.FinalEvent, expected: AppStatus.FinalEffect) {
+        #expect(phase.resolveFinal(event) == expected)
+    }
 }
