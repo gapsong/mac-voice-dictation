@@ -84,6 +84,57 @@ struct WhisperClientBehaviorTests {
         return WhisperClient(baseURL: baseURL, session: session)
     }
 
+    @Test(arguments: [
+        (500, "", 2, nil as String?), (503, "", 2, nil),
+        (502, "", 1, "backendDown"), (0, "", 1, "unreachable"), (429, "", 1, "httpStatus"),
+        (200, "", 1, "emptyText"), (200, "[music]", 1, "emptyText"), (200, "music", 1, nil),
+    ])
+    @MainActor func finalOutcomes(code: Int, text: String, attempts: Int, error: String?) async {
+        let client = makeClient([
+            (200, Data(#"{"state":"ready"}"#.utf8)), (code, Data(#"{"text":"\#(text)"}"#.utf8)),
+            (200, Data(#"{"text":"retry"}"#.utf8)),
+        ])
+        let trace = HoldTrace(hotkey: "F13", baseURL: baseURL) { .init(name: nil, uid: nil) }
+        var pasted: [String] = [], failures = 0
+        await FinalTranscription.start(
+            preview: nil, samples: [1], client: client, language: .de, trace: trace,
+            status: { trace.status($0) }, insert: { pasted.append($0) }, failure: { _ in failures += 1 }
+        ).value
+        #expect(trace.record.final.attempts == attempts)
+        #expect(trace.record.final.error == error)
+        #expect(failures == (error == nil ? 0 : 1))
+        let accepted = attempts == 2 ? "retry" : text
+        #expect(pasted == (error == nil ? [accepted] : []))
+        #expect(StubURLProtocol.requests.map(\.url?.path) == ["/health"] + Array(repeating: "/transcribe", count: attempts))
+    }
+
+    @Test(arguments: [500, 200])
+    @MainActor func cancelDuringWarmUp(code: Int) async {
+        let client = makeClient([(code, Data(#"{"state":"sleeping"}"#.utf8)),
+                                 (200, Data(#"{"state":"ready"}"#.utf8))])
+        var states: [AppStatus] = []
+        var task: Task<Void, Never>?
+        task = FinalTranscription.start(
+            preview: nil, samples: [1], client: client, language: .auto,
+            status: { state in
+                states.append(state)
+                if state == .warmingUp { task?.cancel() }
+            }, insert: { _ in Issue.record("Cancelled final pasted") },
+            failure: { Issue.record($0) }
+        )
+        await task?.value
+        #expect(states == [.transcribing, .warmingUp])
+        #expect(StubURLProtocol.requests.map(\.url?.path) == ["/health"])
+    }
+
+    @Test(arguments: [499, 500, 502, 503])
+    func healthNeverUsesTranscriptionRetries(code: Int) async {
+        let client = makeClient([(code, Data())])
+        let expected: WhisperError = code == 502 ? .backendDown : .httpStatus(code)
+        await #expect(throws: expected) { _ = try await client.health() }
+        #expect(StubURLProtocol.requestCount == 1)
+    }
+
     @Test @MainActor func quietPreviewAndFinalBoostOnlyTheWireAudio() async throws {
         let ready = Data(#"{"state":"ready"}"#.utf8)
         let client = makeClient([

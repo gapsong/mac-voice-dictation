@@ -215,6 +215,23 @@ import Testing
         #expect(others.first?["bundle_path"] as? String == "/tmp/Other.app")
     }
 
+    @Test(arguments: [true, false])
+    func blockedLogPathReportsOnceAndCanRecover(enabled: Bool) async throws {
+        try Data().write(to: folder) // Not a directory. No dependency on filesystem permissions.
+        defer { clean() }
+        var errors = 0
+        let log = HoldLog(enabled: enabled, folder: folder, report: { _ in errors += 1 })
+        log.submit(trace())
+        log.submit(trace())
+        await log.flush()
+        #expect(errors == (enabled ? 1 : 0))
+        try FileManager.default.removeItem(at: folder)
+        log.enabled = true
+        log.submit(trace())
+        await log.flush()
+        #expect(try rows(file).count == 1)
+    }
+
     @Test func audioErrorsAreReportedOnceWithoutLosingRecords() async throws {
         defer { clean() }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
