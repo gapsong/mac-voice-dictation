@@ -13,8 +13,8 @@ import Foundation
 /// - fn/Globe carries no reliable key code, so its state is read straight off
 ///   the modifier flag. Unrelated `flagsChanged` events (Shift pressed while fn
 ///   is held) therefore resolve to "still down" rather than a release.
-/// - Left/right modifiers share a flag bit, so they are matched by key code and
-///   alternate press/release.
+/// - Side modifiers use the reported key code and its device-specific bits.
+///   Repeated snapshots never toggle a hold.
 /// - Regular keys use key down/up, and their auto-repeat is absorbed by the
 ///   ownership rule above.
 public struct HotkeyEdgeResolver: Equatable, Sendable {
@@ -45,7 +45,6 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
 
     // A key can be down without owning the recording, even across a re-arm.
     private var down: Set<HotkeyTrigger> = []
-    private var recoveredModifier: HotkeyTrigger?
     private var hotkeys: [HotkeyConfig]
     private var flagMasks: Set<UInt64> = []
 
@@ -78,7 +77,6 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
     public mutating func reset() -> Bool {
         let cancelled = heldTrigger != nil
         heldTrigger = nil
-        recoveredModifier = nil
         down.removeAll()
         return cancelled
     }
@@ -96,7 +94,6 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
         guard let held = heldTrigger else { return nil }
         if down.contains(held) { return .keepHolding }
         heldTrigger = nil
-        if case .modifierKey = held { recoveredModifier = held }
         return .end(committed: Self.commits(heldFor: duration, debounce: debounce))
     }
 
@@ -108,7 +105,7 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
         let previous = down
         switch event {
         case let .flagsChanged(flags, code):
-            updateModifiers(flags: flags, side: .modifierKey(keyCode: code), isDown: isDown)
+            updateModifiers(flags: flags, code: code, isDown: isDown)
         case let .keyDown(code):
             let key = HotkeyTrigger.regularKey(keyCode: code)
             guard hotkeys.contains(where: { $0.trigger == key }) else { return .ignored }
@@ -132,15 +129,39 @@ public struct HotkeyEdgeResolver: Equatable, Sendable {
         return (owner?.trigger, owner == nil ? .ignored : .began)
     }
 
-    private mutating func updateModifiers(flags: UInt64, side: HotkeyTrigger,
+    // A queued snapshot describes that event, even when the next press is
+    // already visible to HID. Only sample if the event cannot tell sides apart.
+    private enum SideState {
+        case up, down, sample
+
+        static func resolve(code: UInt16, flags: UInt64) -> Self {
+            // Virtual key codes; NX_DEVICE*KEYMASK bits from IOKit/hidsystem/IOLLEvent.h.
+            let masks: (aggregate: UInt64, side: UInt64, sibling: UInt64)
+            switch code {
+            case 54: masks = (0x100000, 0x10, 0x08) // Right Command
+            case 55: masks = (0x100000, 0x08, 0x10) // Left Command
+            case 58: masks = (0x80000, 0x20, 0x40)   // Left Option
+            case 61: masks = (0x80000, 0x40, 0x20)   // Right Option
+            case 59: masks = (0x40000, 0x01, 0x2000) // Left Control
+            case 62: masks = (0x40000, 0x2000, 0x01) // Right Control
+            case 56: masks = (0x20000, 0x02, 0x04)   // Left Shift
+            case 60: masks = (0x20000, 0x04, 0x02)   // Right Shift
+            default: return .sample
+            }
+            guard flags & masks.aggregate != 0 else { return .up }
+            guard flags & (masks.side | masks.sibling) != 0 else { return .sample }
+            return flags & masks.side != 0 ? .down : .up
+        }
+    }
+
+    private mutating func updateModifiers(flags: UInt64, code: UInt16,
                                           isDown: ((HotkeyTrigger) -> Bool)?) {
-        // Siblings share a flag. Toggle only the reported side, even when
-        // unarmed, unless a queued release needs a fresh physical reading.
-        if recoveredModifier == side, let isDown {
-            recoveredModifier = nil
-            set(side, pressed: isDown(side))
-        } else {
-            down.formSymmetricDifference([side])
+        let side = HotkeyTrigger.modifierKey(keyCode: code)
+        switch SideState.resolve(code: code, flags: flags) {
+        case .up: down.remove(side)
+        case .down: down.insert(side)
+        case .sample:
+            if let isDown { set(side, pressed: isDown(side)) }
         }
         for mask in flagMasks {
             set(.modifierFlag(mask: mask), pressed: flags & mask != 0)

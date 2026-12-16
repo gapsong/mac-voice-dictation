@@ -146,7 +146,10 @@ final class HotkeyMonitor {
         switch trigger {
         case .modifierFlag(let mask):
             return CGEventSource.flagsState(.combinedSessionState).rawValue & mask != 0
-        case .modifierKey(let code), .regularKey(let code):
+        case .modifierKey(let code):
+            // A session event (such as our paste) is not a physical modifier.
+            return CGEventSource.keyState(.hidSystemState, key: code)
+        case .regularKey(let code):
             return CGEventSource.keyState(.combinedSessionState, key: code)
         }
     }
