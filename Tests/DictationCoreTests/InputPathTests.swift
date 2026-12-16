@@ -161,9 +161,10 @@ import Testing
         var holds = HoldState()
         for (samples, stopped) in [([Int16(23), 12], true), ([], false)] {
             let trace = trace()
-            holds.press(trace, busy: nil)
+            holds.press(trace, busy: nil, startedAt: trace.record.startedAt)
             holds.started(client: WhisperClient(baseURL: AppConfig.default.serverBaseURL!))
-            let result = holds.release(committed: true, reason: "key_up", samples: samples, engineStopped: stopped)
+            let result = holds.release(committed: true, reason: "key_up", samples: samples,
+                                       endedAt: trace.record.startedAt.addingTimeInterval(1), engineStopped: stopped)
             guard case let .failed(message) = result else { Issue.record("Expected capture error"); return }
             #expect(!message.isEmpty)
             #expect(holds.recordingClient == nil)
@@ -173,6 +174,25 @@ import Testing
             let wav = folder.appendingPathComponent("audio/\(trace.record.holdId).wav")
             #expect(try Data(contentsOf: wav) == WavEncoder.encode(samples: samples))
         }
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    @Test @MainActor func shortEmptyHoldLogsWithoutFailedWAV() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let log = HoldLog(enabled: true, folder: folder)
+        var holds = HoldState()
+        let trace = trace()
+        holds.press(trace, busy: nil, startedAt: trace.record.startedAt)
+        holds.started(client: WhisperClient(baseURL: AppConfig.default.serverBaseURL!))
+        _ = holds.release(committed: true, reason: "key_up", samples: [],
+                          endedAt: trace.record.startedAt.addingTimeInterval(0.24))
+        log.submit(holds.pressed)
+        await log.flush()
+        let line = try Data(contentsOf: folder.appendingPathComponent("holds.jsonl"))
+        let entry = try #require(JSONSerialization.jsonObject(with: line) as? [String: Any])
+        #expect(entry["end_reason"] as? String == "too_short_no_audio")
+        #expect(entry["audio_file"] == nil)
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("audio").path))
         try FileManager.default.removeItem(at: folder)
     }
 
@@ -188,10 +208,10 @@ import Testing
     @Test @MainActor func busyPressNeverGetsPreviousInsertion() {
         let first = trace(), busy = trace()
         var holds = HoldState()
-        holds.press(first, busy: nil)
+        holds.press(first, busy: nil, startedAt: first.record.startedAt)
         holds.started(client: WhisperClient(baseURL: AppConfig.default.serverBaseURL!))
         _ = holds.release(committed: true, reason: "key_up", samples: [1])
-        holds.press(busy, busy: .transcribing)
+        holds.press(busy, busy: .transcribing, startedAt: busy.record.startedAt)
         holds.status(.inserting)
         holds.status(.idle)
         holds.finishProcessing()
@@ -204,7 +224,7 @@ import Testing
         let first = WhisperClient(baseURL: URL(string: "https://a.test")!)
         var selected = first
         var holds = HoldState()
-        holds.press(trace(), busy: nil)
+        holds.press(trace(), busy: nil, startedAt: Date())
         holds.started(client: selected)
         selected = WhisperClient(baseURL: URL(string: "https://b.test")!)
         holds.discardTraces()

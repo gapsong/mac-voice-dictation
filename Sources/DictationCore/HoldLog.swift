@@ -113,7 +113,7 @@ private actor LogFiles {
     func write(_ snapshot: HoldRecord, samples: [Int16]) throws {
         var record = snapshot
         var audioError: Error?
-        if record.committed && !record.final.inserted {
+        if record.shouldSaveAudio {
             do {
                 record.audioFile = try save(samples, id: record.holdId)
                 try pruneAudio()

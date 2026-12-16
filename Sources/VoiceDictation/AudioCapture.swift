@@ -20,15 +20,9 @@ final class AudioCapture {
         case engineStartFailed(String)
     }
 
-    private var engine: AVAudioEngine?
-    private var lastDeviceID: AudioDeviceID?
-    private var converter: AVAudioConverter?
-    private var outputFormat: AVAudioFormat?
-    private var accumulated: [Int16] = []
-    private let lock = NSLock()
-    private(set) var isRecording = false
-    private var configurationObserver: NSObjectProtocol?
-    private var configurationChanged = false
+    private var last: (engine: AVAudioEngine, id: AudioDeviceID)?
+    private var recording: CaptureBuffers?
+    var isRecording: Bool { recording != nil }
 
     static func defaultDeviceID() -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(
@@ -59,40 +53,6 @@ final class AudioCapture {
         return .init(name: string(kAudioObjectPropertyName), uid: string(kAudioDevicePropertyDeviceUID))
     }
 
-    deinit {
-        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
-    }
-
-    private func prepareInput(_ defaultID: AudioDeviceID?) throws -> (AVAudioEngine, AudioDeviceID) {
-        let binding = CaptureBinding.resolve(lastDeviceID: lastDeviceID, currentDefaultID: defaultID,
-                                             configurationChanged: lock.withLock { configurationChanged })
-        lastDeviceID = nil // Only a successful start makes this graph reusable.
-        switch binding {
-        case .unavailable:
-            throw CaptureError.inputUnavailable
-        case .reuse(let id):
-            guard let engine else { throw CaptureError.inputUnavailable }
-            return (engine, id)
-        case .recreate(let id):
-            return (replaceEngine(), id)
-        }
-    }
-
-    /// Keep observing while idle: a format change may arrive between two holds.
-    private func replaceEngine() -> AVAudioEngine {
-        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
-        let engine = AVAudioEngine()
-        self.engine = engine
-        lock.withLock { configurationChanged = false }
-        configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.lock.withLock { self.configurationChanged = true }
-        }
-        return engine
-    }
-
     private static func currentDevice(_ input: AVAudioInputNode,
                                       bindTo device: AudioDeviceID? = nil) throws -> AudioDeviceID {
         guard let unit = input.audioUnit else { throw CaptureError.inputUnavailable }
@@ -111,8 +71,26 @@ final class AudioCapture {
 
     /// The trace and the engine use the same key-down snapshot of the system default.
     @MainActor func start(defaultDeviceID: AudioDeviceID?, trace: HoldTrace?) throws {
-        let (engine, id) = try prepareInput(defaultDeviceID)
-        lock.withLock { accumulated.removeAll(keepingCapacity: true) }
+        let binding = CaptureBinding.resolve(lastDeviceID: last?.id, currentDefaultID: defaultDeviceID)
+        do {
+            try start(binding, trace: trace)
+        } catch CaptureError.engineStartFailed(let message) {
+            guard let retry = binding.retryAfterStartFailure else { throw CaptureError.engineStartFailed(message) }
+            try start(retry, trace: trace)
+        }
+    }
+
+    @MainActor private func start(_ binding: CaptureBinding, trace: HoldTrace?) throws {
+        let engine: AVAudioEngine, id: AudioDeviceID
+        switch binding {
+        case .unavailable: throw CaptureError.inputUnavailable
+        case .reuse(let device):
+            guard let last else { throw CaptureError.inputUnavailable }
+            (engine, id) = (last.engine, device)
+        case .recreate(let device):
+            (engine, id) = (AVAudioEngine(), device)
+        }
+        last = nil // Only a successful start makes this graph reusable.
         let input = engine.inputNode
         let bound = try Self.currentDevice(input, bindTo: id)
         guard bound == id else {
@@ -135,11 +113,9 @@ final class AudioCapture {
         else {
             throw CaptureError.converterUnavailable
         }
-        self.outputFormat = outFormat
-        self.converter = converter
-
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
-            self?.appendConverted(buffer)
+        let buffers = CaptureBuffers(engine: engine, converter: converter)
+        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak buffers] buffer, _ in
+            buffers?.appendConverted(buffer)
         }
 
         engine.prepare()
@@ -154,38 +130,58 @@ final class AudioCapture {
             if let error = error as? CaptureError { throw error }
             throw CaptureError.engineStartFailed(error.localizedDescription)
         }
-        lastDeviceID = id
-        isRecording = true
+        last = (engine, id)
+        recording = buffers
     }
 
-    /// Copy on the caller's thread, not via a copy-on-write allocation on
-    /// the next audio tap. WAV encoding and network I/O happen outside the lock.
+    func snapshot() -> [Int16] { recording?.snapshot() ?? [] }
+
+    func stop() -> (samples: [Int16], engineStopped: Bool, configurationChanged: Bool) {
+        guard let recording, let engine = last?.engine else { return ([], false, false) }
+        let changed = recording.configurationChanged
+        let stoppedUnexpectedly = !engine.isRunning
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        self.recording = nil
+        return (recording.samples, stoppedUnexpectedly, changed)
+    }
+}
+
+/// Even on a reused engine, late callbacks must only see their own hold's buffers.
+private final class CaptureBuffers {
+    private let converter: AVAudioConverter
+    private let lock = NSLock()
+    private var accumulated: [Int16] = []
+    private var observation = CaptureObservation.bound
+    private var observer: NSObjectProtocol?
+
+    init(engine: AVAudioEngine, converter: AVAudioConverter) {
+        self.converter = converter
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            self?.observe(.configurationChanged)
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    private func observe(_ event: CaptureObservation.Event) {
+        lock.withLock { observation = observation.resolve(event) }
+    }
+
+    var configurationChanged: Bool { lock.withLock { observation == .changed } }
+    var samples: [Int16] { lock.withLock { accumulated } }
+
     func snapshot() -> [Int16] {
         lock.withLock { WhisperClient.previewSnapshot(accumulated) }
     }
 
-    /// Transfer the buffer under the tap lock; encoding belongs to the final task.
-    func stop() -> (samples: [Int16], engineStopped: Bool, configurationChanged: Bool) {
-        // A busy press or missing permission did not start a capture. Never
-        // borrow engine observations from the previous recording.
-        guard isRecording, let engine else { return ([], false, false) }
-        let changed = lock.withLock { configurationChanged }
-        let stoppedUnexpectedly = !engine.isRunning
-        if stoppedUnexpectedly { lastDeviceID = nil }
-        isRecording = false
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-
-        return lock.withLock {
-            defer { accumulated = [] }
-            return (accumulated, stoppedUnexpectedly, changed)
-        }
-    }
-
-    // MARK: - Conversion
-
-    private func appendConverted(_ buffer: AVAudioPCMBuffer) {
-        guard let converter, let outputFormat else { return }
+    func appendConverted(_ buffer: AVAudioPCMBuffer) {
+        observe(.buffer)
+        let outputFormat = converter.outputFormat
 
         // Estimate output capacity from the sample-rate ratio.
         let ratio = outputFormat.sampleRate / buffer.format.sampleRate

@@ -7,7 +7,9 @@ struct AudioInputTests {
         (1, 1, false, .reuse(1)),
         (1, 2, false, .recreate(2)),
         (2, 1, false, .recreate(1)),
-        (2, 2, true, .recreate(2)),
+        (2, 2, true, .reuse(2)), // rebind and refresh the format without replacing the graph
+        (1, 2, true, .recreate(2)),
+        (nil, 2, true, .recreate(2)),
         (2, nil, true, .unavailable), // unplugged during a hold
         (1, 0, false, .unavailable),  // kAudioObjectUnknown
         (nil, nil, false, .unavailable),
@@ -19,6 +21,28 @@ struct AudioInputTests {
         let result = CaptureBinding.resolve(lastDeviceID: last, currentDefaultID: current,
                                             configurationChanged: changed)
         #expect(result == expected)
+    }
+
+    @Test(arguments: [
+        (CaptureBinding.reuse(2), CaptureBinding.recreate(2) as CaptureBinding?),
+        (.recreate(2), nil), (.unavailable, nil),
+    ])
+    func startFailure(binding: CaptureBinding, retry: CaptureBinding?) {
+        #expect(binding.retryAfterStartFailure == retry)
+    }
+
+    typealias Event = CaptureObservation.Event
+
+    @Test(arguments: [
+        ([Event.configurationChanged], false),
+        ([.configurationChanged, .buffer], false),
+        ([.buffer, .buffer], false),
+        ([.buffer, .configurationChanged], true),
+        ([.configurationChanged, .buffer, .configurationChanged, .buffer], true),
+    ])
+    func observation(events: [Event], changed: Bool) {
+        let result = events.reduce(CaptureObservation.bound) { $0.resolve($1) }
+        #expect((result == .changed) == changed)
     }
 
     private static let silence = [Int16](repeating: 0, count: 126)

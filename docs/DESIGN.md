@@ -51,7 +51,7 @@ event. Compare nonzero `device=` values with `hidutil list`.
 
 ## Live preview
 
-At key-down, `AudioCapture` binds the default input before reading its format, rebuilding the engine on device or configuration changes.
+At key-down, `AudioCapture` rebinds the default input and reads its format, reusing the same device’s engine unless start fails. Only configuration changes after the first buffer count. Empty holds under 350 ms with a running engine return to Ready without a WAV.
 `AudioCapture` converts microphone buffers to mono 16-bit PCM at 16 kHz.
 Drafts and finals boost quiet PCM toward −20 dBFS RMS (up to +40 dB, with a −1 dBFS peak ceiling).
 Once capture starts, the controller sends `/start` while recording continues.
