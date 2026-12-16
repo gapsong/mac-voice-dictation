@@ -18,6 +18,9 @@ struct HoldRecord: Encodable, Sendable {
     var timeline: [Transition] = []
     var audioFile: String?
 
+    static let shortTapReason = "too_short_no_audio"
+    var shouldSaveAudio: Bool { committed && !final.inserted && endReason != Self.shortTapReason }
+
     struct Input: Encodable, Sendable {
         var deviceName: String?
         var deviceUid: String?
@@ -222,10 +225,12 @@ public struct HoldState {
     public private(set) var processing: HoldTrace?
     public private(set) var recordingClient: WhisperClient?
     private var busyPress = false
+    private var pressedAt = Date.distantPast // Key-down, independent of optional logging and capture startup.
 
     public init() {}
 
-    public mutating func press(_ trace: HoldTrace?, busy: AppStatus?) {
+    public mutating func press(_ trace: HoldTrace?, busy: AppStatus?, startedAt: Date) {
+        pressedAt = startedAt
         pressed = trace
         busyPress = busy != nil
         if let busy { trace?.captureFailed("Busy: " + busy.menuText) }
@@ -241,22 +246,30 @@ public struct HoldState {
     }
 
     public enum Release {
-        case discard
+        case discard, tooShortNoAudio
         case failed(String)
         case transcribe(WhisperClient)
 
         static func resolve(client: WhisperClient?, committed: Bool, engineStopped: Bool,
-                            samples: [Int16]) -> Self {
+                            samples: [Int16], pressedAt: Date, endedAt: Date) -> Self {
             guard committed, let client else { return .discard }
-            if engineStopped { return .failed("Microphone stopped during recording") }
-            if samples.isEmpty { return .failed("No audio captured") }
-            return .transcribe(client)
+            switch (engineStopped, samples.isEmpty) {
+            case (true, _): return .failed("Microphone stopped during recording")
+            case (false, true) where endedAt < pressedAt.addingTimeInterval(0.35): return .tooShortNoAudio
+            case (false, true): return .failed("No audio captured")
+            case (false, false): return .transcribe(client)
+            }
+        }
+
+        func logReason(_ reason: String) -> String {
+            guard case .tooShortNoAudio = self else { return reason }
+            return HoldRecord.shortTapReason
         }
 
         // Releasing a busy or denied press must not clear somebody else's status.
         package func terminalStatus(from status: AppStatus) -> AppStatus? {
             switch self {
-            case .discard: return status == .recording ? .idle : nil
+            case .discard, .tooShortNoAudio: return status == .recording ? .idle : nil
             case .failed(let reason): return .error(reason)
             case .transcribe: return nil
             }
@@ -265,10 +278,10 @@ public struct HoldState {
 
     public mutating func release(committed: Bool, reason: String, samples: [Int16], endedAt: Date = Date(),
                                  engineStopped: Bool = false, configurationChanged: Bool = false) -> Release {
-        pressed?.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
+        let outcome = Release.resolve(client: recordingClient, committed: committed, engineStopped: engineStopped,
+                                      samples: samples, pressedAt: pressedAt, endedAt: endedAt)
+        pressed?.release(committed: committed, reason: outcome.logReason(reason), samples: samples, endedAt: endedAt,
                          engineStopped: engineStopped, configurationChanged: configurationChanged)
-        let outcome = Release.resolve(client: recordingClient, committed: committed,
-                                      engineStopped: engineStopped, samples: samples)
         recordingClient = nil
         if case .transcribe = outcome {
             processing = pressed

@@ -2,23 +2,43 @@ import Testing
 @testable import DictationCore
 
 struct AudioInputTests {
-    private static let bindings: [(UInt32?, UInt32?, Bool, CaptureBinding)] = [
-        (nil, 1, false, .recreate(1)),
-        (1, 1, false, .reuse(1)),
-        (1, 2, false, .recreate(2)),
-        (2, 1, false, .recreate(1)),
-        (2, 2, true, .recreate(2)),
-        (2, nil, true, .unavailable), // unplugged during a hold
-        (1, 0, false, .unavailable),  // kAudioObjectUnknown
-        (nil, nil, false, .unavailable),
-        (0, 1, false, .recreate(1)),
+    private static let bindings: [(UInt32?, UInt32?, CaptureBinding)] = [
+        (nil, 1, .recreate(1)),
+        (1, 2, .recreate(2)),
+        (2, 1, .recreate(1)),
+        (2, 2, .reuse(2)), // Same device, even after a configuration change.
+        (2, nil, .unavailable), // unplugged during a hold
+        (1, 0, .unavailable),   // kAudioObjectUnknown
+        (nil, nil, .unavailable),
+        (0, 1, .recreate(1)),
     ]
 
     @Test(arguments: bindings)
-    func binding(last: UInt32?, current: UInt32?, changed: Bool, expected: CaptureBinding) {
-        let result = CaptureBinding.resolve(lastDeviceID: last, currentDefaultID: current,
-                                            configurationChanged: changed)
+    func binding(last: UInt32?, current: UInt32?, expected: CaptureBinding) {
+        let result = CaptureBinding.resolve(lastDeviceID: last, currentDefaultID: current)
         #expect(result == expected)
+    }
+
+    @Test(arguments: [
+        (CaptureBinding.reuse(2), CaptureBinding.recreate(2) as CaptureBinding?),
+        (.recreate(2), nil), (.unavailable, nil),
+    ])
+    func startFailure(binding: CaptureBinding, retry: CaptureBinding?) {
+        #expect(binding.retryAfterStartFailure == retry)
+    }
+
+    typealias Event = CaptureObservation.Event
+
+    @Test(arguments: [
+        ([Event.configurationChanged], false),
+        ([.configurationChanged, .buffer], false),
+        ([.buffer, .buffer], false),
+        ([.buffer, .configurationChanged], true),
+        ([.configurationChanged, .buffer, .configurationChanged, .buffer], true),
+    ])
+    func observation(events: [Event], changed: Bool) {
+        let result = events.reduce(CaptureObservation.bound) { $0.resolve($1) }
+        #expect((result == .changed) == changed)
     }
 
     private static let silence = [Int16](repeating: 0, count: 126)

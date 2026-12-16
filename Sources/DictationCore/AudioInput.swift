@@ -5,11 +5,30 @@ public enum CaptureBinding: Equatable, Sendable {
     case reuse(UInt32)
     case recreate(UInt32)
 
-    /// A configuration change can invalidate the format even with the same device ID.
-    public static func resolve(lastDeviceID: UInt32?, currentDefaultID: UInt32?,
-                               configurationChanged: Bool) -> Self {
+    /// Every start rebinds and reads the format again. Notifications are diagnostic only.
+    public static func resolve(lastDeviceID: UInt32?, currentDefaultID: UInt32?) -> Self {
         guard let id = currentDefaultID, id != 0 else { return .unavailable }
-        return configurationChanged || lastDeviceID != id ? .recreate(id) : .reuse(id)
+        return lastDeviceID == id ? .reuse(id) : .recreate(id)
+    }
+
+    /// A failed start on a reused graph gets one fresh attempt, never a loop.
+    package var retryAfterStartFailure: Self? {
+        guard case .reuse(let id) = self else { return nil }
+        return .recreate(id)
+    }
+}
+
+/// One observation per tap. Binding or starting can post a notification of its own.
+package enum CaptureObservation: Sendable {
+    case bound, receiving, changed
+    package enum Event { case buffer, configurationChanged }
+
+    package func resolve(_ event: Event) -> Self {
+        switch (self, event) {
+        case (.bound, .buffer): return .receiving
+        case (.receiving, .configurationChanged): return .changed
+        default: return self
+        }
     }
 }
 

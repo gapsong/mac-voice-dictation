@@ -38,27 +38,41 @@ import Testing
         #expect(afterRelease == nil)
     }
 
-    enum End: Equatable { case discard, fail(String), send }
+    enum End: Equatable { case discard, shortTap, fail(String), send }
 
     @Test(arguments: [
-        (false, true, true, [Int16(1)], End.discard), // no capture started
-        (true, false, true, [], .discard),            // cancel wins over a stopped engine
-        (true, false, false, [1], .discard),          // short tap with audio
-        (true, true, true, [], .fail("Microphone stopped during recording")),
-        (true, true, true, [1], .fail("Microphone stopped during recording")),
-        (true, true, false, [], .fail("No audio captured")),
-        (true, true, false, [0], .send),              // a changed device alone isn't a failure
+        (false, true, true, [Int16(1)], 1.0, End.discard), // no capture started
+        (true, false, true, [], 0.2, .discard),            // cancel wins over a stopped engine
+        (true, false, false, [1], 0.05, .discard),         // short tap with audio
+        (true, true, true, [], 1, .fail("Microphone stopped during recording")),
+        (true, true, true, [1], 1, .fail("Microphone stopped during recording")),
+        (true, true, false, [], 1, .fail("No audio captured")),
+        (true, true, false, [0], 1, .send),                // a changed device alone isn't a failure
+        (true, true, false, [], 0.16, .shortTap),
+        (true, true, false, [], 0.349, .shortTap),
+        (true, true, false, [], 0.35, .fail("No audio captured")),
+        (true, true, true, [], 0.2, .fail("Microphone stopped during recording")),
+        (true, true, false, [1], 0.2, .send),
+        (true, false, false, [], 0.2, .discard),
+        (false, true, false, [], 0.2, .discard),
     ], [true, false])
-    @MainActor func releasePriority(row: (Bool, Bool, Bool, [Int16], End), logging: Bool) {
-        let (started, committed, stopped, samples, expected) = row
+    @MainActor func releasePriority(row: (Bool, Bool, Bool, [Int16], Double, End), logging: Bool) {
+        let (started, committed, stopped, samples, duration, expected) = row
+        let start = Date(timeIntervalSinceReferenceDate: 100)
         let client = WhisperClient(baseURL: URL(string: "https://example.test")!)
-        let trace = logging ? HoldTrace(hotkey: "F13", baseURL: client.baseURL) { .init(name: nil, uid: nil) } : nil
+        let trace = logging ? HoldTrace(hotkey: "F13", baseURL: client.baseURL, startedAt: start) {
+            .init(name: nil, uid: nil)
+        } : nil
         var holds = HoldState()
-        holds.press(trace, busy: nil)
+        holds.press(trace, busy: nil, startedAt: start)
         if started { holds.started(client: client) }
         let result = holds.release(committed: committed, reason: "key_up", samples: samples,
+                                   endedAt: start.addingTimeInterval(duration),
                                    engineStopped: stopped, configurationChanged: true)
         switch result {
+        case .tooShortNoAudio:
+            #expect(expected == .shortTap)
+            #expect(result.terminalStatus(from: .recording) == .idle)
         case .discard: #expect(expected == .discard)
         case .failed(let reason): #expect(expected == .fail(reason))
         case .transcribe(let destination):
@@ -69,6 +83,8 @@ import Testing
         #expect(holds.processing === (expected == .send ? trace : nil))
         #expect(holds.pressed === (expected == .send ? nil : trace))
         if let trace {
+            #expect(trace.record.committed == committed)
+            #expect(trace.record.endReason == (expected == .shortTap ? "too_short_no_audio" : "key_up"))
             #expect(trace.record.input.configurationChanged)
             #expect(trace.record.input.engineStopped == stopped)
             #expect(trace.samples == samples)
@@ -108,6 +124,7 @@ import Testing
 
     @Test(arguments: [
         (AppStatus.recording, HoldState.Release.discard, AppStatus.idle as AppStatus?),
+        (.recording, .tooShortNoAudio, .idle),
         (.recording, .failed("stopped"), .error("stopped")),
         (.needsPermission("Microphone"), .discard, nil), (.error("Mic unavailable"), .discard, nil),
         (.transcribing, .discard, nil), (.warmingUp, .discard, nil), (.inserting, .discard, nil),

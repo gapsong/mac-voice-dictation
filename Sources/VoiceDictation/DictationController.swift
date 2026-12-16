@@ -65,7 +65,7 @@ final class DictationController {
         } : nil
         let press = status.resolvePress(microphone: Permissions.hasMicrophone,
                                         accessibility: Permissions.hasAccessibility)
-        holds.press(pressed, busy: press == .busy ? status : nil)
+        holds.press(pressed, busy: press == .busy ? status : nil, startedAt: startedAt)
         switch press {
         case .busy: return
         case .needsPermission(let name):
@@ -118,7 +118,7 @@ final class DictationController {
         let release = holds.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
                                     engineStopped: stopped, configurationChanged: changed)
         switch release {
-        case .discard, .failed:
+        case .discard, .tooShortNoAudio, .failed:
             currentPreview?.stop()
             if let next = release.terminalStatus(from: status) { status = next }
             holdLog.submit(holds.pressed)
