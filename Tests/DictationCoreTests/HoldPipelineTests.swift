@@ -126,7 +126,11 @@ import Testing
         (.inserting, .pasteFailed, .finish(.error("Paste failed"))),
         (.inserting, .pasteSettled, .finish(.idle)),
         (.idle, .reply("late"), .ignore), (.recording, .reply("previous hold"), .ignore),
-        (.recording, .pasteSettled, .ignore), (.inserting, .reply("duplicate"), .ignore),
+        (.inserting, .reply("duplicate"), .ignore), (.idle, .progress(.transcribing), .ignore),
+        // A terminal callback still owns cleanup, not the current UI status.
+        (.recording, .pasteSettled, .release), (.idle, .pasteSettled, .release),
+        (.recording, .failed("offline"), .release), (.idle, .pasteFailed, .release),
+        (.idle, .reply(""), .release), (.recording, .reply(" \n"), .release),
     ])
     func finalTransitions(phase: AppStatus, event: AppStatus.FinalEvent, expected: AppStatus.FinalEffect) {
         #expect(phase.resolveFinal(event) == expected)

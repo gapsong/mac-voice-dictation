@@ -36,6 +36,7 @@ package extension AppStatus {
 
     enum FinalEffect: Equatable {
         case ignore
+        case release // Finish processing without publishing a status.
         case show(AppStatus)
         case insert(String)
         case finish(AppStatus)

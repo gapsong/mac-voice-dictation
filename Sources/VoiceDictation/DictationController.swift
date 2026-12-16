@@ -141,6 +141,7 @@ final class DictationController {
     private func apply(_ event: AppStatus.FinalEvent) {
         switch status.resolveFinal(event) {
         case .ignore: return
+        case .release: finishProcessing()
         case .show(let next): status = next
         case .finish(let next):
             status = next
