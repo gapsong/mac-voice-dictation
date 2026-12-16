@@ -1,0 +1,138 @@
+import Foundation
+import Testing
+@testable import DictationCore
+
+@Suite struct HoldPipelineTests {
+    typealias Key = HotkeyEdgeResolver.Event
+    typealias Edge = HotkeyEdgeResolver.Outcome
+
+    @Test(arguments: [
+        ([Key.keyUp(keyCode: 105)], [Edge.ignored]),
+        ([.keyDown(keyCode: 105), .keyDown(keyCode: 105), .keyUp(keyCode: 105)], [.began, .ignored, .ended]),
+        ([.keyDown(keyCode: 105), .flagsChanged(flags: 0x800000, keyCode: 63), .keyUp(keyCode: 105),
+          .flagsChanged(flags: 0x800000, keyCode: 56), .flagsChanged(flags: 0, keyCode: 63)],
+         [.began, .ignored, .ended, .ignored, .ignored]),
+        // Both rose together: configured order wins, and the other key cannot take over.
+        ([.flagsChanged(flags: 0x800000, keyCode: 61), .flagsChanged(flags: 0x800000, keyCode: 61),
+          .flagsChanged(flags: 0, keyCode: 63)], [.began, .ended, .ignored]),
+    ])
+    func ownerEdges(events: [Key], expected: [Edge]) {
+        var keys = HotkeyEdgeResolver(hotkeys: [.rightOption, .fnGlobe, .f13])
+        let edges = events.map { keys.resolve($0) }
+        #expect(edges == expected)
+        #expect(keys.heldTrigger == nil)
+    }
+
+    @Test(arguments: [
+        (true, 0.079, HotkeyEdgeResolver.TapRecovery.keepHolding),
+        (false, 0.079, .end(committed: false)),
+        (false, 0.08, .end(committed: true)),
+    ])
+    func disabledTap(down: Bool, duration: Double, expected: HotkeyEdgeResolver.TapRecovery) {
+        var keys = HotkeyEdgeResolver(hotkeys: [.f13])
+        #expect(keys.resolve(.keyDown(keyCode: 105)) == .began)
+        let result = keys.recoverTap(heldFor: duration, debounce: 0.08) { _ in down }
+        #expect(result == expected)
+        #expect(keys.resolve(.keyUp(keyCode: 105)) == (down ? .ended : .ignored))
+        let afterRelease = keys.recoverTap(heldFor: 1, debounce: 0.08) { _ in false }
+        #expect(afterRelease == nil)
+    }
+
+    enum End: Equatable { case discard, fail(String), send }
+
+    @Test(arguments: [
+        (false, true, true, [Int16(1)], End.discard), // no capture started
+        (true, false, true, [], .discard),            // cancel wins over a stopped engine
+        (true, false, false, [1], .discard),          // short tap with audio
+        (true, true, true, [], .fail("Microphone stopped during recording")),
+        (true, true, true, [1], .fail("Microphone stopped during recording")),
+        (true, true, false, [], .fail("No audio captured")),
+        (true, true, false, [0], .send),              // a changed device alone isn't a failure
+    ], [true, false])
+    @MainActor func releasePriority(row: (Bool, Bool, Bool, [Int16], End), logging: Bool) {
+        let (started, committed, stopped, samples, expected) = row
+        let client = WhisperClient(baseURL: URL(string: "https://example.test")!)
+        let trace = logging ? HoldTrace(hotkey: "F13", baseURL: client.baseURL) { .init(name: nil, uid: nil) } : nil
+        var holds = HoldState()
+        holds.press(trace, busy: nil)
+        if started { holds.started(client: client) }
+        let result = holds.release(committed: committed, reason: "key_up", samples: samples,
+                                   engineStopped: stopped, configurationChanged: true)
+        switch result {
+        case .discard: #expect(expected == .discard)
+        case .failed(let reason): #expect(expected == .fail(reason))
+        case .transcribe(let destination):
+            #expect(expected == .send)
+            #expect(destination === client)
+        }
+        #expect(holds.recordingClient == nil)
+        #expect(holds.processing === (expected == .send ? trace : nil))
+        #expect(holds.pressed === (expected == .send ? nil : trace))
+        if let trace {
+            #expect(trace.record.input.configurationChanged)
+            #expect(trace.record.input.engineStopped == stopped)
+            #expect(trace.samples == samples)
+        }
+    }
+
+    @Test(arguments: [12_799, 12_800, 12_801])
+    @MainActor func releaseBeforeDraftRuns(count: Int) async {
+        var displayed: [String?] = []
+        let preview = LivePreviewScheduler(
+            snapshot: { Array(repeating: 1, count: count) },
+            request: { _ in Issue.record("Already stopped"); return "stale" },
+            display: { displayed.append($0) }
+        )
+        preview.start(interval: .three)
+        let pending = preview.tick()
+        preview.stop() // Same actor turn: no request has had a chance to start.
+        await pending?.value
+        #expect(pending?.isCancelled == (count >= 12_800 ? true : nil))
+        #expect(displayed == [nil])
+    }
+
+    @Test(arguments: [
+        (AppStatus.idle, false, false, AppStatus.Press.needsPermission("Microphone")),
+        (.error("prior"), true, false, .needsPermission("Accessibility")),
+        (.needsPermission("Microphone"), true, true, .capture), (.idle, true, true, .capture),
+        (.recording, true, true, .busy), (.transcribing, false, false, .busy),
+        (.warmingUp, true, true, .busy), (.inserting, true, true, .busy),
+    ])
+    func admission(phase: AppStatus, mic: Bool, access: Bool, expected: AppStatus.Press) {
+        var probes: [String] = []
+        func probe(_ name: String, _ granted: Bool) -> Bool { probes.append(name); return granted }
+        let press = phase.resolvePress(microphone: probe("mic", mic), accessibility: probe("access", access))
+        #expect(press == expected)
+        #expect(probes == (expected == .busy ? [] : mic ? ["mic", "access"] : ["mic"]))
+    }
+
+    @Test(arguments: [
+        (AppStatus.recording, HoldState.Release.discard, AppStatus.idle as AppStatus?),
+        (.recording, .failed("stopped"), .error("stopped")),
+        (.needsPermission("Microphone"), .discard, nil), (.error("Mic unavailable"), .discard, nil),
+        (.transcribing, .discard, nil), (.warmingUp, .discard, nil), (.inserting, .discard, nil),
+    ])
+    func releaseStatus(phase: AppStatus, release: HoldState.Release, expected: AppStatus?) {
+        #expect(release.terminalStatus(from: phase) == expected)
+    }
+
+    @Test(arguments: [
+        (AppStatus.recording, AppStatus.FinalEvent.progress(.transcribing), AppStatus.FinalEffect.show(.transcribing)),
+        (.transcribing, .progress(.warmingUp), .show(.warmingUp)),
+        (.warmingUp, .progress(.transcribing), .show(.transcribing)),
+        (.transcribing, .reply(" \n"), .finish(.error("No speech detected"))),
+        (.transcribing, .reply("  One\nTwo \n"), .insert("One\nTwo")),
+        (.transcribing, .failed("offline"), .finish(.error("offline"))),
+        (.inserting, .pasteFailed, .finish(.error("Paste failed"))),
+        (.inserting, .pasteSettled, .finish(.idle)),
+        (.idle, .reply("late"), .ignore), (.recording, .reply("previous hold"), .ignore),
+        (.inserting, .reply("duplicate"), .ignore), (.idle, .progress(.transcribing), .ignore),
+        // A terminal callback still owns cleanup, not the current UI status.
+        (.recording, .pasteSettled, .release), (.idle, .pasteSettled, .release),
+        (.recording, .failed("offline"), .release), (.idle, .pasteFailed, .release),
+        (.idle, .reply(""), .release), (.recording, .reply(" \n"), .release),
+    ])
+    func finalTransitions(phase: AppStatus, event: AppStatus.FinalEvent, expected: AppStatus.FinalEffect) {
+        #expect(phase.resolveFinal(event) == expected)
+    }
+}

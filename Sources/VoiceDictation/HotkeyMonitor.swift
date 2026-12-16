@@ -94,25 +94,14 @@ final class HotkeyMonitor {
     /// may no longer be watched and its release would never arrive.
     func update(hotkeys: [HotkeyConfig]) {
         guard resolver.update(hotkeys: hotkeys) else { return }
-        let end = Date()
-        DispatchQueue.main.async { [weak self] in self?.onPressEnd?(false, "cancel", end) }
+        reportEnd(committed: false, reason: "cancel", at: Date())
     }
 
     // MARK: - Event handling
 
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            guard let tap = eventTap else { return }
-            // Re-enable first so a release after the snapshot is still delivered.
-            CGEvent.tapEnable(tap: tap, enable: true)
-            let end = Date()
-            let duration = end.timeIntervalSinceReferenceDate - pressStartedAt
-            let recovery = resolver.recoverTap(heldFor: duration, debounce: debounce, isDown: Self.isDown)
-            if case let .end(committed) = recovery {
-                DispatchQueue.main.async { [weak self] in
-                    self?.onPressEnd?(committed, "tap_disabled_release", end)
-                }
-            }
+            recoverTap()
             return
         }
 
@@ -129,11 +118,28 @@ final class HotkeyMonitor {
             DispatchQueue.main.async { [weak self] in self?.onPressStart?(key, start) }
         case .ended:
             let end = Date()
-            let committed = end.timeIntervalSinceReferenceDate - pressStartedAt >= debounce
-            DispatchQueue.main.async { [weak self] in self?.onPressEnd?(committed, "key_up", end) }
+            let duration = end.timeIntervalSinceReferenceDate - pressStartedAt
+            let committed = HotkeyEdgeResolver.commits(heldFor: duration, debounce: debounce)
+            reportEnd(committed: committed, reason: "key_up", at: end)
         case .ignored:
             break
         }
+    }
+
+    private func recoverTap() {
+        guard let tap = eventTap else { return }
+        // Re-enable first so a release after the snapshot is still delivered.
+        CGEvent.tapEnable(tap: tap, enable: true)
+        let end = Date()
+        let duration = end.timeIntervalSinceReferenceDate - pressStartedAt
+        let recovery = resolver.recoverTap(heldFor: duration, debounce: debounce, isDown: Self.isDown)
+        if case let .end(committed) = recovery {
+            reportEnd(committed: committed, reason: "tap_disabled_release", at: end)
+        }
+    }
+
+    private func reportEnd(committed: Bool, reason: String, at end: Date) {
+        DispatchQueue.main.async { [weak self] in self?.onPressEnd?(committed, reason, end) }
     }
 
     private static func isDown(_ trigger: HotkeyTrigger) -> Bool {

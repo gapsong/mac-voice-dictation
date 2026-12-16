@@ -55,29 +55,28 @@ final class DictationController {
 
     /// Hotkey pressed: begin recording and proactively warm the model.
     func beginRecording(hotkey: String, startedAt: Date) {
-        let available = status == .idle || isErrorLike(status)
         guard let client else {
-            if available { status = .error(Self.invalidServer) }
+            if status.canBegin { status = .error(Self.invalidServer) }
             return
         }
         let defaultID = AudioCapture.defaultDeviceID()
         let pressed = holdLog.enabled ? HoldTrace(hotkey: hotkey, baseURL: client.baseURL, startedAt: startedAt) {
             AudioCapture.device(defaultID)
         } : nil
-        holds.press(pressed, busy: available ? nil : status)
-        guard available else { return }
-
-        guard Permissions.hasMicrophone else {
-            pressed?.captureFailed("Microphone permission missing")
-            status = .needsPermission("Microphone")
-            return
+        let press = status.resolvePress(microphone: Permissions.hasMicrophone,
+                                        accessibility: Permissions.hasAccessibility)
+        holds.press(pressed, busy: press == .busy ? status : nil)
+        switch press {
+        case .busy: return
+        case .needsPermission(let name):
+            pressed?.captureFailed("\(name) permission missing")
+            status = .needsPermission(name)
+        case .capture:
+            startCapture(defaultID: defaultID, client: client, pressed: pressed)
         }
-        guard Permissions.hasAccessibility else {
-            pressed?.captureFailed("Accessibility permission missing")
-            status = .needsPermission("Accessibility")
-            return
-        }
+    }
 
+    private func startCapture(defaultID: UInt32?, client: WhisperClient, pressed: HoldTrace?) {
         do {
             try audio.start(defaultDeviceID: defaultID, trace: pressed)
         } catch {
@@ -118,48 +117,42 @@ final class DictationController {
         let (samples, stopped, changed) = audio.stop()
         let release = holds.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
                                     engineStopped: stopped, configurationChanged: changed)
-        guard case let .transcribe(client) = release else {
+        switch release {
+        case .discard, .failed:
             currentPreview?.stop()
-            if case let .failed(message) = release { status = .error(message) }
-            else if status == .recording { status = .idle }
+            if let next = release.terminalStatus(from: status) { status = next }
             holdLog.submit(holds.pressed)
             holds.finishPress()
-            return
+        case .transcribe(let client):
+            transcribeTask = FinalTranscription.start(
+                preview: currentPreview, samples: samples, client: client, language: config.language,
+                trace: holds.processing,
+                status: { [weak self] in self?.apply(.progress($0)) },
+                insert: { [weak self] in self?.apply(.reply($0)) },
+                failure: { [weak self] error in
+                    let message = (error as? WhisperError)?.userMessage ?? "Transcription failed"
+                    self?.apply(.failed(message))
+                    self?.log.error("transcribe failed: \(message)")
+                }
+            )
         }
-
-        transcribeTask = FinalTranscription.start(
-            preview: currentPreview, samples: samples, client: client, language: config.language,
-            trace: holds.processing,
-            status: { [weak self] in self?.status = $0 },
-            insert: { [weak self] in self?.handleTranscription($0) },
-            failure: { [weak self] error in
-                guard let self else { return }
-                let message = (error as? WhisperError)?.userMessage ?? "Transcription failed"
-                self.status = .error(message)
-                self.finishProcessing()
-                self.log.error("transcribe failed: \(message)")
-            }
-        )
     }
 
-    private func handleTranscription(_ text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            status = .error("No speech detected")
+    private func apply(_ event: AppStatus.FinalEvent) {
+        switch status.resolveFinal(event) {
+        case .ignore: return
+        case .release: finishProcessing()
+        case .show(let next): status = next
+        case .finish(let next):
+            status = next
             finishProcessing()
-            return
-        }
-        status = .inserting
-        guard TextInserter.insert(trimmed) else {
-            status = .error("Paste failed")
-            finishProcessing()
-            return
-        }
-        holds.processing?.inserted(trimmed)
-        // Give the paste a beat, then return to idle.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            if case .inserting = self?.status { self?.status = .idle }
-            self?.finishProcessing()
+        case .insert(let text):
+            status = .inserting
+            guard TextInserter.insert(text) else { return apply(.pasteFailed) }
+            holds.processing?.inserted(text)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.apply(.pasteSettled)
+            }
         }
     }
 
@@ -172,13 +165,6 @@ final class DictationController {
         transcribeTask?.cancel()
         endRecording(committed: false, reason: "app_exit")
         finishProcessing()
-    }
-
-    private func isErrorLike(_ status: AppStatus) -> Bool {
-        switch status {
-        case .error, .needsPermission: return true
-        default: return false
-        }
     }
 
     // MARK: - Health check
@@ -234,7 +220,7 @@ final class DictationController {
 
     /// Reset a transient error back to idle (e.g. after the user acts on it).
     func clearError() {
-        if isErrorLike(status) { status = .idle }
+        if status.canBegin, status != .idle { status = .idle }
     }
 
     /// Surface that the global hotkey cannot arm until Accessibility is granted.
