@@ -6,8 +6,7 @@ public enum CaptureBinding: Equatable, Sendable {
     case recreate(UInt32)
 
     /// Every start rebinds and reads the format again. Notifications are diagnostic only.
-    public static func resolve(lastDeviceID: UInt32?, currentDefaultID: UInt32?,
-                               configurationChanged _: Bool = false) -> Self {
+    public static func resolve(lastDeviceID: UInt32?, currentDefaultID: UInt32?) -> Self {
         guard let id = currentDefaultID, id != 0 else { return .unavailable }
         return lastDeviceID == id ? .reuse(id) : .recreate(id)
     }
