@@ -110,6 +110,7 @@ This leaves existing files in place. To delete them, quit the app, move the enti
   `curl http://127.0.0.1:9876/health`. If it can’t connect, run `scripts/install.sh` in `whisper-service`.
 - **No speech detected:** check the [local log](#local-dictation-log) for low input levels, an empty reply or a filter match.
   If the input was silent, check which microphone is selected.
+- **Quiet external mic:** the app boosts quiet audio, but raising **Input volume** in **System Settings → Sound → Input** can still help.
 - **Wrong language:** switch **Language** from **Auto-detect** (the default) to German or English.
 - **Permissions requested again after an update:** check the build output for signing warnings.
   Recheck both [permissions](#permissions).

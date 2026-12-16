@@ -84,6 +84,31 @@ struct WhisperClientBehaviorTests {
         return WhisperClient(baseURL: baseURL, session: session)
     }
 
+    @Test @MainActor func quietPreviewAndFinalBoostOnlyTheWireAudio() async throws {
+        let ready = Data(#"{"state":"ready"}"#.utf8)
+        let client = makeClient([
+            (200, ready), (200, Data(#"{"text":"Draft"}"#.utf8)),
+            (200, ready), (200, Data(#"{"text":""}"#.utf8)),
+        ])
+        let hold = HoldTrace(hotkey: "F13", baseURL: baseURL, device: { .init(name: nil, uid: nil) })
+        let samples: [Int16] = [46, -46]
+        let expected = try WavEncoder.encode(samples: [3277, -3277])
+        _ = await client.preview(samples: samples, language: .de, trace: hold)
+        hold.release(committed: true, reason: "key_up", samples: samples)
+        await FinalTranscription.start(
+            preview: nil, samples: samples, client: client, language: .de, trace: hold,
+            status: { _ in }, insert: { _ in Issue.record("Empty response pasted") },
+            failure: { #expect($0 as? WhisperError == .emptyText) }
+        ).value
+        let requests = StubURLProtocol.requests.filter { $0.url?.path == "/transcribe" }
+        try #require(requests.count == 2)
+        #expect(try StubURLProtocol.requestBody(requests[0]) == expected, "quiet preview")
+        #expect(try StubURLProtocol.requestBody(requests[1]) == expected, "quiet final")
+        let gain = try #require(hold.record.input.gainDb)
+        #expect(abs(gain - 37.05) < 0.01)
+        #expect(hold.samples == samples)
+    }
+
     @Test @MainActor func logDistinguishesFailedGateChecksDraftsAndRejectedFinal() async throws {
         let ready = Data(#"{"state":"ready"}"#.utf8)
         let client = makeClient([
@@ -137,7 +162,7 @@ struct WhisperClientBehaviorTests {
         var pending = stream.makeAsyncIterator()
         StubURLProtocol.holdPreview = { await withCheckedContinuation { replies.yield($0) } }
         defer { StubURLProtocol.holdPreview = nil }
-        let samples = [Int16](repeating: 1, count: 180 * 16_000)
+        let samples = [Int16](repeating: 5000, count: 180 * 16_000)
         var displayed: [String?] = []
         var pasted: [String] = []
         var states: [AppStatus] = [.recording]
@@ -191,8 +216,8 @@ struct WhisperClientBehaviorTests {
             (200, Data(#"{"state":"ready"}"#.utf8)),
             (200, Data(#"{"text":"draft"}"#.utf8)),
         ])
-        let tail = [Int16](repeating: 2, count: 30 * 16_000)
-        let samples = [Int16](repeating: 1, count: 150 * 16_000) + tail
+        let tail = [Int16](repeating: 5000, count: 30 * 16_000)
+        let samples = [Int16](repeating: 9000, count: 150 * 16_000) + tail
         let expected = try WavEncoder.encode(samples: tail)
         let draft = await client.preview(samples: samples, language: .auto)
         #expect(draft == "draft")

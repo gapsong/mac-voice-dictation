@@ -25,15 +25,15 @@ import Testing
 
     @Test func levelsAreFiniteAndScaleInt16BeforeSquaring() {
         for input in [[], [Int16](repeating: 0, count: 16000)] {
-            let levels = HoldRecord.Input.levels(input)
+            let levels = AudioLevel(input)
             #expect(levels.peak == -120)
             #expect(levels.rms == -120)
         }
         let wave = (0..<16000).map { Int16(32767 * sin(Double($0) * .pi / 8)) }
-        let levels = HoldRecord.Input.levels(wave)
+        let levels = AudioLevel(wave)
         #expect(abs(levels.peak) < 0.01)
         #expect(abs(levels.rms + 3.01) < 0.01)
-        #expect(HoldRecord.Input.levels([.min]).peak == 0)
+        #expect(AudioLevel([.min]).peak == 0)
     }
 
     @Test func namesDoNotChangeDecisions() {
@@ -60,6 +60,8 @@ import Testing
         let log = HoldLog(enabled: true, folder: folder)
         var time = 0.125
         let hold = trace { time }
+        hold.capturedBy { .init(name: "Other input", uid: "input-2") }
+        hold.appliedGain(0)
         let pcm = [Int16](repeating: 0, count: 32000)
         hold.status(.recording)
         hold.startReply(ready: true)
@@ -102,6 +104,9 @@ import Testing
         #expect(row["hotkey"] as? String == "F13")
         let input = try #require(row["input"] as? [String: Any])
         #expect(input["device_uid"] as? String == "input-1")
+        #expect(input["capture_device_uid"] as? String == "input-2")
+        #expect(input["capture_device_name"] as? String == "Other input")
+        #expect(input["gain_db"] as? Double == 0)
         #expect(input["configuration_changed"] as? Bool == true)
         #expect(input["peak_dbfs"] as? Double == -120)
         #expect(input["duration_s"] as? Double == 2)

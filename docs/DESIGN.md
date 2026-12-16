@@ -51,7 +51,9 @@ event. Compare nonzero `device=` values with `hidutil list`.
 
 ## Live preview
 
+At key-down, `AudioCapture` binds the default input before reading its format, rebuilding the engine on device or configuration changes.
 `AudioCapture` converts microphone buffers to mono 16-bit PCM at 16 kHz.
+Drafts and finals boost quiet PCM toward −20 dBFS RMS (up to +40 dB, with a −1 dBFS peak ceiling).
 Once capture starts, the controller sends `/start` while recording continues.
 `LivePreviewScheduler` ticks every 1.25 s by default. Other choices are 1, 1.5, 2 and 3 s.
 Older settings without an interval use the default.
@@ -134,7 +136,9 @@ For location, retention and deletion see [Local dictation log](../README.md#loca
   monotonic milliseconds from trace creation. A busy press gets its own trace.
 - `input` includes the default device name and UID, capture errors, configuration changes
   and engine state. Check `sample_count` and `duration_s` first. With samples, peak and
-  RMS both at the −120 dBFS floor indicate digital silence.
+  RMS both at the −120 dBFS floor indicate digital silence. Compare `capture_device_name`
+  and `capture_device_uid` from the audio unit with the default. `gain_db` is the final
+  request’s boost; levels and saved WAVs are raw.
 - `server.host_port` omits credentials and paths. `ready_at_key_down` reflects the
   `/start` reply. If `start_reply_received` is false, readiness is unknown.
   `warm_up_seconds` measures the wait for final readiness, not server inference.

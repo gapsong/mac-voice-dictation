@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import CoreAudio
 import DictationCore
 
@@ -12,11 +13,15 @@ import DictationCore
 final class AudioCapture {
 
     enum CaptureError: Error {
+        case inputUnavailable
+        case devicePropertyFailed(OSStatus)
+        case deviceMismatch
         case converterUnavailable
         case engineStartFailed(String)
     }
 
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
+    private var lastDeviceID: AudioDeviceID?
     private var converter: AVAudioConverter?
     private var outputFormat: AVAudioFormat?
     private var accumulated: [Int16] = []
@@ -25,8 +30,7 @@ final class AudioCapture {
     private var configurationObserver: NSObjectProtocol?
     private var configurationChanged = false
 
-    /// Run off the event-tap queue. Core Audio returns retained CF strings.
-    static func defaultDevice() -> HoldTrace.Device {
+    static func defaultDeviceID() -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
@@ -35,10 +39,18 @@ final class AudioCapture {
         var size = UInt32(MemoryLayout.size(ofValue: id))
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
                                          0, nil, &size, &id) == noErr, id != kAudioObjectUnknown else {
-            return .init(name: nil, uid: nil)
+            return nil
         }
+        return id
+    }
+
+    /// Run off the event-tap queue. Core Audio returns retained CF strings.
+    static func device(_ id: AudioDeviceID?) -> HoldTrace.Device {
+        guard let id else { return .init(name: nil, uid: nil) }
         func string(_ selector: AudioObjectPropertySelector) -> String? {
-            address.mSelector = selector
+            var address = AudioObjectPropertyAddress(
+                mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+            )
             var value: Unmanaged<CFString>?
             var bytes = UInt32(MemoryLayout.size(ofValue: value))
             guard AudioObjectGetPropertyData(id, &address, 0, nil, &bytes, &value) == noErr else { return nil }
@@ -51,22 +63,66 @@ final class AudioCapture {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
     }
 
-    /// Begins capturing. Safe to call only after microphone permission is
-    /// granted; otherwise the tap yields silence.
-    func start() throws {
-        lock.withLock {
-            configurationChanged = false
-            accumulated.removeAll(keepingCapacity: true)
+    private func prepareInput(_ defaultID: AudioDeviceID?) throws -> (AVAudioEngine, AudioDeviceID) {
+        let binding = CaptureBinding.resolve(lastDeviceID: lastDeviceID, currentDefaultID: defaultID,
+                                             configurationChanged: lock.withLock { configurationChanged })
+        lastDeviceID = nil // Only a successful start makes this graph reusable.
+        switch binding {
+        case .unavailable:
+            throw CaptureError.inputUnavailable
+        case .reuse(let id):
+            guard let engine else { throw CaptureError.inputUnavailable }
+            return (engine, id)
+        case .recreate(let id):
+            return (replaceEngine(), id)
         }
+    }
+
+    /// Keep observing while idle: a format change may arrive between two holds.
+    private func replaceEngine() -> AVAudioEngine {
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
+        let engine = AVAudioEngine()
+        self.engine = engine
+        lock.withLock { configurationChanged = false }
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
             guard let self else { return }
             self.lock.withLock { self.configurationChanged = true }
         }
+        return engine
+    }
 
+    private static func currentDevice(_ input: AVAudioInputNode,
+                                      bindTo device: AudioDeviceID? = nil) throws -> AudioDeviceID {
+        guard let unit = input.audioUnit else { throw CaptureError.inputUnavailable }
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        if var device {
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                              kAudioUnitScope_Global, 0, &device, size)
+            guard status == noErr else { throw CaptureError.devicePropertyFailed(status) }
+        }
+        var actual = AudioDeviceID(kAudioObjectUnknown)
+        let status = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                          kAudioUnitScope_Global, 0, &actual, &size)
+        guard status == noErr else { throw CaptureError.devicePropertyFailed(status) }
+        return actual
+    }
+
+    /// The trace and the engine use the same key-down snapshot of the system default.
+    @MainActor func start(defaultDeviceID: AudioDeviceID?, trace: HoldTrace?) throws {
+        let (engine, id) = try prepareInput(defaultDeviceID)
+        lock.withLock { accumulated.removeAll(keepingCapacity: true) }
         let input = engine.inputNode
+        let bound = try Self.currentDevice(input, bindTo: id)
+        guard bound == id else {
+            trace?.capturedBy { Self.device(bound) }
+            throw CaptureError.deviceMismatch
+        }
         let inputFormat = input.inputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw CaptureError.inputUnavailable
+        }
 
         guard
             let outFormat = AVAudioFormat(
@@ -89,10 +145,16 @@ final class AudioCapture {
         engine.prepare()
         do {
             try engine.start()
+            let actual = try Self.currentDevice(input)
+            trace?.capturedBy { Self.device(actual) }
+            guard actual == id else { throw CaptureError.deviceMismatch }
         } catch {
             input.removeTap(onBus: 0)
+            engine.stop()
+            if let error = error as? CaptureError { throw error }
             throw CaptureError.engineStartFailed(error.localizedDescription)
         }
+        lastDeviceID = id
         isRecording = true
     }
 
@@ -106,12 +168,10 @@ final class AudioCapture {
     func stop() -> (samples: [Int16], engineStopped: Bool, configurationChanged: Bool) {
         // A busy press or missing permission did not start a capture. Never
         // borrow engine observations from the previous recording.
-        guard let configurationObserver else { return ([], false, false) }
-        NotificationCenter.default.removeObserver(configurationObserver)
-        self.configurationObserver = nil
+        guard isRecording, let engine else { return ([], false, false) }
         let changed = lock.withLock { configurationChanged }
-        guard isRecording else { return ([], false, changed) }
         let stoppedUnexpectedly = !engine.isRunning
+        if stoppedUnexpectedly { lastDeviceID = nil }
         isRecording = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
