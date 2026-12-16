@@ -13,7 +13,7 @@ import Testing
           .flagsChanged(flags: 0x800000, keyCode: 56), .flagsChanged(flags: 0, keyCode: 63)],
          [.began, .ignored, .ended, .ignored, .ignored]),
         // Both rose together: configured order wins, and the other key cannot take over.
-        ([.flagsChanged(flags: 0x800000, keyCode: 61), .flagsChanged(flags: 0x800000, keyCode: 61),
+        ([.flagsChanged(flags: 0x880140, keyCode: 61), .flagsChanged(flags: 0x800100, keyCode: 61),
           .flagsChanged(flags: 0, keyCode: 63)], [.began, .ended, .ignored]),
     ])
     func ownerEdges(events: [Key], expected: [Edge]) {
