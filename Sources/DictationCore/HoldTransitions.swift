@@ -50,14 +50,17 @@ package extension AppStatus {
             return .show(.transcribing)
         case (.transcribing, .progress(.warmingUp)):
             return .show(.warmingUp)
-        case (.transcribing, .reply(let text)):
+        case (_, .reply(let text)):
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard self == .transcribing else { return trimmed.isEmpty ? .release : .ignore }
             return trimmed.isEmpty ? .finish(.error(WhisperError.emptyText.userMessage)) : .insert(trimmed)
         case (.transcribing, .failed(let reason)), (.warmingUp, .failed(let reason)):
             return .finish(.error(reason))
         case (.inserting, .pasteFailed): return .finish(.error("Paste failed"))
         case (.inserting, .pasteSettled): return .finish(.idle)
-        default: return .ignore
+        // The UI can move on before a terminal callback. Still flush the trace.
+        case (_, .failed), (_, .pasteFailed), (_, .pasteSettled): return .release
+        case (_, .progress): return .ignore
         }
     }
 }
