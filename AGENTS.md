@@ -31,8 +31,8 @@
 ## Verify changes
 
 Use Swift Testing, not XCTest. Run the [local build and tests](README.md#build-and-test)
-on macOS. Run `/bin/bash Tests/scripts/install.sh` separately from the repository root
-for the installer and signing checks. These use stand-ins, not the real keychain or app.
+on macOS. Run `/bin/bash Tests/scripts/install.sh` and `/bin/bash Tests/scripts/make-dmg.sh`
+separately from the repository root for the installer, signing and disk image checks. These use stand-ins, not the real keychain or app.
 Report skipped checks separately. Quit the installed app before launching a local build.
 
 Before release, check on a real Mac:

@@ -18,21 +18,60 @@ It uses a local Whisper server by default and pastes the result into the focused
 ## Requirements
 
 - macOS 13 or later and a microphone.
-- Xcode Command Line Tools. Run `xcode-select --install` if needed. Full Xcode is optional.
 - A compatible Whisper server. The default URL is `http://127.0.0.1:9876`.
-  The local server below needs an M-series Mac.
+  The local server below needs an Apple Silicon Mac and about 3.5 GB of disk.
 
 ## Install
 
+### Server
+
 In Terminal, install `whisper-service` unless you already have a server.
-The first install downloads the model (about 1.6 GB).
+This line needs no Git, Homebrew or developer tools:
 
 ```sh
-git clone https://github.com/gapsong/whisper-service.git
-whisper-service/scripts/install.sh
+cd ~ && curl -fsSL https://github.com/gapsong/whisper-service/archive/refs/heads/main.tar.gz | tar xz && mv whisper-service-main whisper-service && whisper-service/scripts/install.sh
 ```
 
-Then install the app:
+It downloads the model (about 1.6 GB) and Python packages (about 1.3 GB), so it takes
+several minutes. It ends with `==> ready: whisper-service answers on http://127.0.0.1:9876`.
+A `Failed to patch the install name` warning is harmless.
+
+- Keep the folder at `~/whisper-service`. The server runs from there.
+- macOS reports that `python` can run in the background. **Login Items & Extensions**
+  lists it as an item from an unidentified developer. That is the server. Leave it on.
+- To update, run `rm -rf ~/whisper-service`, then the same line again.
+  The downloaded model stays.
+
+On a Mac without Command Line Tools, `git` only opens their installer, which can appear
+behind Terminal. If you have Git, you can use `git clone https://github.com/gapsong/whisper-service.git`
+in `~` instead and update with `git pull && scripts/install.sh`.
+
+### App from a disk image
+
+Download `VoiceDictation-<version>.dmg` from
+[Releases](https://github.com/gapsong/mac-voice-dictation/releases), open it and drag
+**VoiceDictation** onto **Applications**. The image doesn’t include the [server](#server).
+
+The app is self-signed, not notarized, so macOS blocks the first launch.
+Since macOS 15, Control-click **Open** no longer bypasses this.
+
+1. Open VoiceDictation. macOS shows **“VoiceDictation” Not Opened**.
+   Click **Done**. **Move to Trash** is the default button, so don’t press Return.
+2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+   Next to **“VoiceDictation” was blocked to protect your Mac.**, click **Open Anyway**.
+3. In **Open “VoiceDictation”?**, click **Open Anyway** again (not the default **Move to Trash**)
+   and enter your password.
+
+If macOS says the app can’t be opened because it was not downloaded from the App Store,
+**Allow applications from** is set to **App Store**. This is common on managed Macs.
+Change it to **App Store & Known Developers** first. This needs an administrator.
+See Apple’s
+[Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac).
+
+### App from source
+
+This needs Xcode Command Line Tools. Run `xcode-select --install` if needed.
+Full Xcode is optional.
 
 ```sh
 git clone https://github.com/gapsong/mac-voice-dictation.git
@@ -47,13 +86,17 @@ If replacement and rollback both fail, move `previous.app` from the printed path
 `/Applications/VoiceDictation.app`.
 
 To update the app, run `git pull && Scripts/install.sh` in `mac-voice-dictation`.
-To update the local server, run `git pull && scripts/install.sh` in `whisper-service`.
+To update the local server, see [Server](#server).
 
 ## Permissions
 
 - **Microphone:** allow access when prompted so the app can record.
 - **Accessibility:** enable **VoiceDictation** in **System Settings → Privacy & Security → Accessibility**.
   This lets the app listen for the global hotkey and send **Cmd+V**.
+
+On first launch, both prompts appear at once. The Accessibility prompt can hide behind the
+status window. Choose **Open System Settings**, switch on **VoiceDictation** and enter your
+password. You don’t need to restart the app. The status window then shows **Ready**.
 
 Use **Grant** in the status window to fix a missing permission.
 If Globe opens the emoji picker or switches input sources, go to **System Settings → Keyboard**.
@@ -107,7 +150,8 @@ This leaves existing files in place. To delete them, quit the app, move the enti
 - **Hotkey does nothing:** check [permissions](#permissions) and the **Hotkeys** menu.
   If your external keyboard handles fn internally, map a spare key to F13 in its configurator.
 - **Server unreachable:** choose **Check Server**. For the default server, run
-  `curl http://127.0.0.1:9876/health`. If it can’t connect, run `scripts/install.sh` in `whisper-service`.
+  `curl http://127.0.0.1:9876/health`. If it can’t connect, run `~/whisper-service/scripts/install.sh`.
+  A `state` of `sleeping` is normal: the model unloads after 30 idle minutes and reloads on the next hold.
 - **No speech detected:** check the [local log](#local-dictation-log) for low input levels, an empty reply or a filter match.
   If the input was silent, check which microphone is selected.
 - **Quiet external mic:** the app boosts quiet audio, but raising **Input volume** in **System Settings → Sound → Input** can still help.
@@ -122,6 +166,7 @@ From the app repository, without installing:
 ```sh
 Scripts/build-app.sh  # Output: build/VoiceDictation.app
 Scripts/test.sh       # Run the core tests
+Scripts/make-dmg.sh   # Package the signed build: build/VoiceDictation-<version>.dmg
 ```
 
 See [Design and internals](docs/DESIGN.md) for the key trace, server API, log fields and signing.
