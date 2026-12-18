@@ -18,11 +18,14 @@ It uses a local Whisper server by default and pastes the result into the focused
 ## Requirements
 
 - macOS 13 or later and a microphone.
-- Xcode Command Line Tools. Run `xcode-select --install` if needed. Full Xcode is optional.
+- For a source install, Xcode Command Line Tools. Run `xcode-select --install` if needed.
+  Full Xcode is optional.
 - A compatible Whisper server. The default URL is `http://127.0.0.1:9876`.
   The local server below needs an M-series Mac.
 
 ## Install
+
+### Server
 
 In Terminal, install `whisper-service` unless you already have a server.
 The first install downloads the model (about 1.6 GB).
@@ -32,7 +35,19 @@ git clone https://github.com/gapsong/whisper-service.git
 whisper-service/scripts/install.sh
 ```
 
-Then install the app:
+### App from a disk image
+
+Download `VoiceDictation-<version>.dmg` from
+[Releases](https://github.com/gapsong/mac-voice-dictation/releases), open it and drag
+**VoiceDictation** onto **Applications**. The image doesn’t include the [server](#server).
+
+The app is self-signed, not notarized, so macOS blocks the first launch. Since macOS 15,
+Control-click **Open** no longer bypasses this. After the blocked attempt, go to
+**System Settings → Privacy & Security → Security**, click **Open Anyway** for VoiceDictation
+and enter your password. See Apple’s
+[Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac).
+
+### App from source
 
 ```sh
 git clone https://github.com/gapsong/mac-voice-dictation.git
@@ -122,6 +137,7 @@ From the app repository, without installing:
 ```sh
 Scripts/build-app.sh  # Output: build/VoiceDictation.app
 Scripts/test.sh       # Run the core tests
+Scripts/make-dmg.sh   # Package the signed build: build/VoiceDictation-<version>.dmg
 ```
 
 See [Design and internals](docs/DESIGN.md) for the key trace, server API, log fields and signing.

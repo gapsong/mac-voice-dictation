@@ -171,6 +171,10 @@ identity can’t be created or imported, the script warns and selects ad-hoc sig
 A failed search-list read or update, or a failed `codesign` with either identity,
 stops the build.
 
+`Scripts/make-dmg.sh` refuses a bundle that fails `codesign --verify --deep --strict` and
+packages it with an `/Applications` link into an unsigned UDZO image. Without a Developer ID
+and notarization, signing the image wouldn’t change Gatekeeper’s verdict.
+
 ## Tests
 
 The core tests cover configuration, key transitions, audio encoding, requests, retries,
