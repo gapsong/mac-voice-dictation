@@ -5,8 +5,12 @@
   </picture>
 </h1>
 
+<p align="center"><b>Dictation that never leaves your Mac.</b><br>
+No cloud. No account. No telemetry. Open source (MIT).</p>
+
 Voice Dictation is a push-to-talk app for the macOS menu bar.
 It uses a local Whisper server by default and pastes the result into the focused field.
+See [Privacy](#privacy) for exactly what is stored and sent where.
 
 <p align="center">
   <picture>
@@ -142,6 +146,21 @@ It keeps the newest 20 WAVs. Short taps and cancellations save no audio.
 To stop logging, uncheck **Keep a local dictation log** in the status window.
 This leaves existing files in place. To delete them, quit the app, move the entire
 `VoiceDictation` log folder to the Trash and empty it.
+
+## Privacy
+
+- **Audio and text stay on your Mac.** The app sends audio only to the server URL in its settings.
+  The default is the local [whisper-service](https://github.com/gapsong/whisper-service) on `127.0.0.1`.
+  If you enter another server, your audio goes there instead.
+- **No account, no analytics, no crash reporting.** The app has no other network code; see
+  `Sources/DictationCore/WhisperClient.swift`.
+- **Internet is needed only to install.** The server installer downloads uv, Python packages and the
+  Whisper model from Hugging Face. After that, the server runs offline and sends no audio anywhere.
+- **What stays on disk:** the [local dictation log](#local-dictation-log) (on by default, plain text
+  transcripts and failed-hold audio) and your custom dictionary in `~/.config/whisper-service`.
+  Turn the log off or delete it as described there.
+- **Clipboard:** the app pastes through the clipboard and restores your previous content afterwards.
+  A clipboard manager can still record the dictated text.
 
 ## Troubleshooting
 
