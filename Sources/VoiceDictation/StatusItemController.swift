@@ -1,5 +1,6 @@
 import AppKit
 import DictationCore
+import os
 
 /// Owns the menu-bar `NSStatusItem`: its icon reflects `AppStatus`, and its menu
 /// exposes every configurable setting plus permission guidance.
@@ -7,6 +8,7 @@ import DictationCore
 final class StatusItemController: NSObject, NSMenuDelegate {
 
     static let serverChanged = Notification.Name("VoiceDictation.menuServerChanged")
+    private static let log = Logger(subsystem: "com.firstmate.VoiceDictation", category: "HoldLog")
 
     private let statusItem: NSStatusItem
     private let controller: DictationController
@@ -190,8 +192,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     @objc private func showLog() {
         // With logging off the folder may not exist yet, and Finder ignores a missing path.
-        let folder = (try? HoldLog.revealableFolder()) ?? HoldLog.folder
-        NSWorkspace.shared.activateFileViewerSelecting([folder])
+        do {
+            let folder = try HoldLog.revealableFolder()
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+        } catch {
+            Self.log.error("Could not create the log folder: \(error.localizedDescription, privacy: .public)")
+            NSWorkspace.shared.activateFileViewerSelecting([HoldLog.folder])
+        }
     }
 
     @objc private func checkServer() {
