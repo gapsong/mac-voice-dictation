@@ -132,11 +132,16 @@ to send audio only on release.
 
 ### Local dictation log
 
-**Logging is on by default.** The app stores transcripts and audio from failed holds
+**Logging is off by default on new installs.** An update keeps your choice; settings
+saved before this option existed keep logging on. The log helps diagnose holds that paste nothing: it shows
+input levels, the server reply and why a result was rejected. To turn it on, check
+**Keep a local dictation log** in the status window.
+
+When on, the app stores transcripts and audio from failed holds
 in plain form on your Mac. This includes rejected final replies and the last displayed
 draft when available. Keep these files private. Don’t post them in issues.
 
-Choose **Show Dictation Log** in the menu bar to reveal the folder in Finder.
+Choose **Show Dictation Log** in the menu bar to reveal the folder in Finder. It stays empty while logging is off.
 The log is `~/Library/Logs/VoiceDictation/holds.jsonl`. Before a new line would take it
 over 5 MB, the app moves the log to `holds.jsonl.1`, replacing the previous backup.
 For holds that end on release without a paste being sent, the app saves a WAV in `audio/`.
@@ -156,22 +161,23 @@ This leaves existing files in place. To delete them, quit the app, move the enti
   `Sources/DictationCore/WhisperClient.swift`.
 - **Internet is needed only to install.** The server installer downloads uv, Python packages and the
   Whisper model from Hugging Face. After that, the server runs offline and sends no audio anywhere.
-- **What stays on disk:** the [local dictation log](#local-dictation-log) (on by default, plain text
-  transcripts and failed-hold audio) and your custom dictionary in `~/.config/whisper-service`.
-  Turn the log off or delete it as described there.
+- **What stays on disk:** your custom dictionary in `~/.config/whisper-service` and, if you turn it on,
+  the [local dictation log](#local-dictation-log) (off by default, plain text transcripts and
+  failed-hold audio). Turn the log off or delete it as described there.
 - **Clipboard:** the app pastes through the clipboard and restores your previous content afterwards.
   A clipboard manager can still record the dictated text.
 
 ## Troubleshooting
 
-- **Could not read saved settings:** unlike a fresh install, the app starts with logging
-  and live preview off. Review your settings before dictating.
+- **Could not read saved settings:** the app starts with logging and live preview off.
+  Review your settings before dictating.
 - **Hotkey does nothing:** check [permissions](#permissions) and the **Hotkeys** menu.
   If your external keyboard handles fn internally, map a spare key to F13 in its configurator.
 - **Server unreachable:** choose **Check Server**. For the default server, run
   `curl http://127.0.0.1:9876/health`. If it can’t connect, run `~/whisper-service/scripts/install.sh`.
   A `state` of `sleeping` is normal: the model unloads after 30 idle minutes and reloads on the next hold.
-- **No speech detected:** check the [local log](#local-dictation-log) for low input levels, an empty reply or a filter match.
+- **No speech detected:** turn on the [local log](#local-dictation-log) if it is off and dictate again.
+  Then check it for low input levels, an empty reply or a filter match.
   If the input was silent, check which microphone is selected.
 - **Bluetooth headset:** the app records from another microphone and leaves the system input alone. To use the headset mic, uncheck **Avoid Bluetooth microphones**.
 - **Quiet external mic:** the app boosts quiet audio, but raising **Input volume** in **System Settings → Sound → Input** can still help.

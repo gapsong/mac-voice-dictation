@@ -189,7 +189,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     @objc private func showLog() {
-        NSWorkspace.shared.activateFileViewerSelecting([HoldLog.folder])
+        // With logging off the folder may not exist yet, and Finder ignores a missing path.
+        let folder = (try? HoldLog.revealableFolder()) ?? HoldLog.folder
+        NSWorkspace.shared.activateFileViewerSelecting([folder])
     }
 
     @objc private func checkServer() {

@@ -28,6 +28,14 @@ public final class HoldLog {
     public nonisolated static let folder = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Logs/VoiceDictation", isDirectory: true)
 
+    /// Creates the log folder (owner-only, like the log) so Finder can show it
+    /// before logging is on. Writes no log file.
+    public nonisolated static func revealableFolder(_ folder: URL = HoldLog.folder) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        return folder
+    }
+
     public var enabled: Bool {
         didSet { if !enabled { generation += 1 } }
     }

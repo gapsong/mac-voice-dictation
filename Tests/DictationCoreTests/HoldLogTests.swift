@@ -49,10 +49,25 @@ import Testing
     @Test func oldSettingsOptInAndExplicitOptOutRoundTrips() throws {
         let old = Data(#"{"serverBaseURLString":"http://localhost","language":"auto","launchAtLogin":false}"#.utf8)
         var config = try JSONDecoder().decode(AppConfig.self, from: old)
-        #expect(config.keepLocalLog && AppConfig.default.keepLocalLog)
+        #expect(config.keepLocalLog)
         config.keepLocalLog = false
         let encoded = try JSONEncoder().encode(config)
         #expect(try JSONDecoder().decode(AppConfig.self, from: encoded) == config)
+    }
+
+    @Test func showingTheLogBeforeLoggingCreatesOnlyAPrivateFolder() throws {
+        defer { clean() }
+        let nested = folder.appendingPathComponent("Logs/VoiceDictation", isDirectory: true)
+        #expect(try HoldLog.revealableFolder(nested) == nested)
+        var isDirectory: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: nested.path, isDirectory: &isDirectory) && isDirectory.boolValue)
+        let mode = try FileManager.default.attributesOfItem(atPath: nested.path)[.posixPermissions] as? Int
+        #expect(mode == 0o700)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: nested.path).isEmpty)
+        // Showing an existing log leaves it alone.
+        try Data("x\n".utf8).write(to: nested.appendingPathComponent("holds.jsonl"))
+        #expect(try HoldLog.revealableFolder(nested) == nested)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: nested.path) == ["holds.jsonl"])
     }
 
     @Test func holdSnapshotUsesKeyUpTimeAndIncludesFinalOutcome() async throws {

@@ -152,6 +152,7 @@ confirmation that the target app accepted the text.
 
 For location, retention and deletion see [Local dictation log](../README.md#local-dictation-log).
 `HoldLog` writes JSON Lines without network requests. Missing optional fields are omitted.
+`SavedSettings` sets the default from what the install saved: nothing (written at first launch) or unreadable settings mean off, settings from before the option mean on.
 
 - `app_start` lists the process, bundle, version and other instances. A detected duplicate
   also writes `app_exit_duplicate` before exiting if logging is enabled.
