@@ -60,7 +60,7 @@ public final class HoldLog {
     public func submit(_ trace: HoldTrace?) {
         guard enabled, let trace else { return }
         let snapshot = trace.record, samples = trace.samples, device = trace.device
-        let captureDevice = trace.captureDevice
+        let captureDevice = trace.captureDevice, outputDevice = trace.outputDevice
         enqueue { [generation] files in
             var record = snapshot
             let source = await device.value
@@ -69,6 +69,7 @@ public final class HoldLog {
             let capture = await captureDevice?.value
             record.input.captureDeviceName = capture?.name
             record.input.captureDeviceUid = capture?.uid
+            record.input.outputDeviceName = await outputDevice?.value.name
             let levels = await files.levels(samples)
             record.input.peakDbfs = levels.peak
             record.input.rmsDbfs = levels.rms

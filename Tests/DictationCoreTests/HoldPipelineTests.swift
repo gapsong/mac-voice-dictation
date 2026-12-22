@@ -40,6 +40,15 @@ import Testing
 
     enum End: Equatable { case discard, shortTap, fail(String), send }
 
+    private static let silenceRows: [(Bool, Bool, Bool, PCM, Double, End)] = [
+        (PCM.zeros(4000), false, End.fail("Microphone delivers silence")), // no server request
+        (.zeros(4000), true, .fail("Microphone stopped during recording")),
+        (.then(.zeros(4000), .raw([1])), false, .fail("Microphone delivers silence")),
+        (.then(.zeros(3999), .raw([1])), false, .send), // one LSB: a live mic
+        (.zeros(3999), false, .send),                   // too short to judge
+        (.quiet(8000), false, .send),                   // quiet room, -60 dBFS
+    ].map { pcm, stopped, end in (true, true, stopped, pcm, 1, end) }
+
     @Test(arguments: [
         (false, true, true, [Int16(1)], 1.0, End.discard), // no capture started
         (true, false, true, [], 0.2, .discard),            // cancel wins over a stopped engine
@@ -55,9 +64,10 @@ import Testing
         (true, true, false, [1], 0.2, .send),
         (true, false, false, [], 0.2, .discard),
         (false, true, false, [], 0.2, .discard),
-    ], [true, false])
-    @MainActor func releasePriority(row: (Bool, Bool, Bool, [Int16], Double, End), logging: Bool) {
-        let (started, committed, stopped, samples, duration, expected) = row
+    ] + silenceRows, [true, false])
+    @MainActor func releasePriority(row: (Bool, Bool, Bool, PCM, Double, End), logging: Bool) {
+        let (started, committed, stopped, pcm, duration, expected) = row
+        let samples = pcm.samples
         let start = Date(timeIntervalSinceReferenceDate: 100)
         let client = WhisperClient(baseURL: URL(string: "https://example.test")!)
         let trace = logging ? HoldTrace(hotkey: "F13", baseURL: client.baseURL, startedAt: start) {

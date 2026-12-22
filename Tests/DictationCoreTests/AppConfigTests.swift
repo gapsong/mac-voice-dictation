@@ -129,6 +129,7 @@ import Foundation
         config.launchAtLogin = true
         config.livePreview = false
         config.previewInterval = .three
+        config.avoidBluetoothMicrophones = false
         config.serverBaseURLString = "https://example.test:9443"
         config.hotkeys = [
             HotkeyConfig(trigger: .modifierKey(keyCode: 58), displayName: "Left Option"),
@@ -146,6 +147,8 @@ import Foundation
         let loaded = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
         #expect(loaded.livePreview)
         #expect(loaded.previewInterval == .standard)
+        #expect(loaded.avoidBluetoothMicrophones)
+        #expect(loaded.inputPolicy == .avoidBluetooth)
         #expect(loaded.hotkeys == [.f13])
         #expect(loaded.language == .de)
         #expect(loaded.launchAtLogin)

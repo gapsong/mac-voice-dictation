@@ -51,7 +51,8 @@ event. Compare nonzero `device=` values with `hidutil list`.
 
 ## Live preview
 
-At key-down, `AudioCapture` rebinds the default input and reads its format, reusing the same device’s engine unless start fails. Only configuration changes after the first buffer count. Empty holds under 350 ms with a running engine return to Ready without a WAV.
+See [Audio capture](#audio-capture) for device choice and engine reuse.
+Empty holds under 350 ms with a running engine return to Ready without a WAV.
 `AudioCapture` converts microphone buffers to mono 16-bit PCM at 16 kHz.
 Drafts and finals boost quiet PCM toward −20 dBFS RMS (up to +40 dB, with a −1 dBFS peak ceiling).
 Once capture starts, the controller sends `/start` while recording continues.
@@ -75,6 +76,28 @@ The overlay uses a display link on macOS 14 and later and a 60 Hz timer on macOS
 Release and cancellation stop the ticker, cancel the request and clear the draft.
 After a reply, the scheduler checks for cancellation before freeing the request slot
 or updating the panel. The server may still be working when final transcription starts.
+
+## Audio capture
+
+At key-down, `InputPolicy` picks the capture device. It uses the system default input
+unless that is a Bluetooth headset and another microphone exists: then USB, other wired,
+then built-in. Opening a headset mic switches it to the low-quality call profile.
+Virtual and aggregate devices are never picked in place of the default. The app never
+changes the system default. Turn the policy off with **Avoid Bluetooth microphones**.
+
+`AudioCapture` rebinds that device and reads its format on every start. It reuses the
+previous engine only while `EngineFreshness` says it is fresh for the same device.
+Default input and output listeners and engine configuration changes mark it stale,
+also while idle: on macOS the engine is tied to the default output, and switching the
+output (putting on AirPods) can leave a reused engine delivering exact zeros. Binding
+and starting post configuration changes of their own, so changes before the first
+buffer don’t count; rebuilding for those would cost every hold a new engine.
+
+`DigitalSilence` checks the first 250 ms of each hold (about three taps): a live mic
+always carries some noise, so a full window of exact zeros means a dead route.
+The capture builds a new engine once per hold and keeps recording on the old one until
+the new one runs. Persistent zeros end the hold with “Microphone delivers silence”
+without a server request. Shorter holds and any nonzero sample pass unchanged.
 
 ## Server contract
 
@@ -138,7 +161,9 @@ For location, retention and deletion see [Local dictation log](../README.md#loca
   and engine state. Check `sample_count` and `duration_s` first. With samples, peak and
   RMS both at the −120 dBFS floor indicate digital silence. Compare `capture_device_name`
   and `capture_device_uid` from the audio unit with the default. `gain_db` is the final
-  request’s boost; levels and saved WAVs are raw.
+  request’s boost; levels and saved WAVs are raw. `capture_reason` says why that device
+  was chosen, `output_device_name` is the default output at key-down, `engine` is `reused`
+  or why a new one was built, and `recovered: digital_silence` marks a rebuild mid-hold.
 - `server.host_port` omits credentials and paths. `ready_at_key_down` reflects the
   `/start` reply. If `start_reply_received` is false, readiness is unknown.
   `warm_up_seconds` measures the wait for final readiness, not server inference.

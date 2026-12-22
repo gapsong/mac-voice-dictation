@@ -30,6 +30,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let localLog = NSButton(checkboxWithTitle: "Keep a local dictation log", target: nil, action: nil)
     private let livePreview = NSButton(checkboxWithTitle: "Live preview", target: nil, action: nil)
     private let previewInterval = NSPopUpButton()
+    private let avoidBluetooth = NSButton(checkboxWithTitle: "Avoid Bluetooth microphones", target: nil, action: nil)
     /// One checkbox per preset, in `HotkeyConfig.presets` order - several
     /// hotkeys can be armed at once, so this is not a single-choice popup.
     private let hotkeyChecks: [NSButton] = HotkeyConfig.presets.map {
@@ -193,7 +194,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         localLog.target = self
         localLog.action = #selector(toggleLocalLog)
         localLog.toolTip = "Stores transcripts and the last 20 failed recordings in plain form on this Mac."
-        return vStack([hStack([livePreview, previewInterval, launchAtLogin]), localLog], spacing: 4)
+        avoidBluetooth.target = self
+        avoidBluetooth.action = #selector(toggleAvoidBluetooth)
+        avoidBluetooth.toolTip = "Record from another microphone when the system input is a Bluetooth headset. The system setting stays unchanged."
+        return vStack([hStack([livePreview, previewInterval, launchAtLogin]), localLog, avoidBluetooth], spacing: 4)
     }
 
     /// Hotkeys as checkboxes: arming several at once is the point, since fn
@@ -264,6 +268,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         syncHotkeyChecks()
         localLog.state = controller.config.keepLocalLog ? .on : .off
         livePreview.state = controller.config.livePreview ? .on : .off
+        avoidBluetooth.state = controller.config.avoidBluetoothMicrophones ? .on : .off
         previewInterval.isEnabled = controller.config.livePreview
         if let index = PreviewInterval.allCases.firstIndex(of: controller.config.previewInterval) {
             previewInterval.selectItem(at: index)
@@ -344,6 +349,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     @objc private func toggleLivePreview() {
         actions.setLivePreview(livePreview.state == .on)
         previewInterval.isEnabled = controller.config.livePreview
+    }
+
+    @objc private func toggleAvoidBluetooth() {
+        actions.setAvoidBluetoothMicrophones(avoidBluetooth.state == .on)
     }
 
     @objc private func selectPreviewInterval() {
