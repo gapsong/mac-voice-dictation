@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import DictationCore
 import os
 
@@ -60,9 +61,11 @@ final class DictationController {
             return
         }
         let defaultID = AudioCapture.defaultDeviceID()
+        let outputID = AudioCapture.defaultDeviceID(kAudioHardwarePropertyDefaultOutputDevice)
         let pressed = holdLog.enabled ? HoldTrace(hotkey: hotkey, baseURL: client.baseURL, startedAt: startedAt) {
             AudioCapture.device(defaultID)
         } : nil
+        pressed?.routedTo { AudioCapture.device(outputID) }
         let press = status.resolvePress(microphone: Permissions.hasMicrophone,
                                         accessibility: Permissions.hasAccessibility)
         holds.press(pressed, busy: press == .busy ? status : nil, startedAt: startedAt)
@@ -72,13 +75,18 @@ final class DictationController {
             pressed?.captureFailed("\(name) permission missing")
             status = .needsPermission(name)
         case .capture:
-            startCapture(defaultID: defaultID, client: client, pressed: pressed)
+            let inputs = AudioCapture.inputDevices()
+            let choice = config.inputPolicy.resolve(defaultID: defaultID, inputs: inputs)
+            pressed?.chose(choice)
+            let silence = DigitalSilence.start(for: choice.transport(in: inputs) ?? .other)
+            startCapture(deviceID: choice.id, silence: silence, client: client, pressed: pressed)
         }
     }
 
-    private func startCapture(defaultID: UInt32?, client: WhisperClient, pressed: HoldTrace?) {
+    private func startCapture(deviceID: UInt32?, silence: DigitalSilence, client: WhisperClient,
+                              pressed: HoldTrace?) {
         do {
-            try audio.start(defaultDeviceID: defaultID, trace: pressed)
+            try audio.start(deviceID: deviceID, silence: silence, trace: pressed)
         } catch {
             pressed?.captureFailed(String(describing: error))
             status = .error("Mic unavailable")

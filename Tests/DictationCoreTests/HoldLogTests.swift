@@ -61,6 +61,10 @@ import Testing
         var time = 0.125
         let hold = trace { time }
         hold.capturedBy { .init(name: "Other input", uid: "input-2") }
+        hold.routedTo { .init(name: "Test output", uid: "output-1") }
+        hold.chose(.device(2, .bluetoothAvoided))
+        hold.engine("output_route_changed")
+        hold.recovered(.digitalSilence)
         hold.appliedGain(0)
         let pcm = [Int16](repeating: 0, count: 32000)
         hold.status(.recording)
@@ -106,6 +110,10 @@ import Testing
         #expect(input["device_uid"] as? String == "input-1")
         #expect(input["capture_device_uid"] as? String == "input-2")
         #expect(input["capture_device_name"] as? String == "Other input")
+        #expect(input["output_device_name"] as? String == "Test output")
+        #expect(input["capture_reason"] as? String == "bluetooth_avoided")
+        #expect(input["engine"] as? String == "output_route_changed")
+        #expect(input["recovered"] as? String == "digital_silence")
         #expect(input["gain_db"] as? Double == 0)
         #expect(input["configuration_changed"] as? Bool == true)
         #expect(input["peak_dbfs"] as? Double == -120)

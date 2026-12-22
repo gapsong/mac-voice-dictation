@@ -154,6 +154,7 @@ This leaves existing files in place. To delete them, quit the app, move the enti
   A `state` of `sleeping` is normal: the model unloads after 30 idle minutes and reloads on the next hold.
 - **No speech detected:** check the [local log](#local-dictation-log) for low input levels, an empty reply or a filter match.
   If the input was silent, check which microphone is selected.
+- **Bluetooth headset:** the app records from another microphone and leaves the system input alone. To use the headset mic, uncheck **Avoid Bluetooth microphones**.
 - **Quiet external mic:** the app boosts quiet audio, but raising **Input volume** in **System Settings → Sound → Input** can still help.
 - **Wrong language:** switch **Language** from **Auto-detect** (the default) to German or English.
 - **Permissions requested again after an update:** check the build output for signing warnings.

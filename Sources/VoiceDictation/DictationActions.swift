@@ -47,6 +47,10 @@ final class DictationActions {
         controller.updateConfig { $0.livePreview = enabled }
     }
 
+    func setAvoidBluetoothMicrophones(_ enabled: Bool) {
+        controller.updateConfig { $0.avoidBluetoothMicrophones = enabled }
+    }
+
     func setPreviewInterval(_ interval: PreviewInterval) {
         controller.updateConfig { $0.previewInterval = interval }
     }

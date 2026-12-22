@@ -117,6 +117,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var keepLocalLog: Bool
     public var livePreview: Bool
     public var previewInterval: PreviewInterval
+    /// Capture from another microphone when the system default is a Bluetooth headset.
+    public var avoidBluetoothMicrophones: Bool
 
     public init(
         serverBaseURLString: String,
@@ -125,7 +127,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         launchAtLogin: Bool,
         keepLocalLog: Bool = true,
         livePreview: Bool = true,
-        previewInterval: PreviewInterval = .standard
+        previewInterval: PreviewInterval = .standard,
+        avoidBluetoothMicrophones: Bool = true
     ) {
         self.serverBaseURLString = serverBaseURLString
         self.language = language
@@ -134,7 +137,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.keepLocalLog = keepLocalLog
         self.livePreview = livePreview
         self.previewInterval = previewInterval
+        self.avoidBluetoothMicrophones = avoidBluetoothMicrophones
     }
+
+    public var inputPolicy: InputPolicy { avoidBluetoothMicrophones ? .avoidBluetooth : .systemDefault }
 
     /// Default server is the local whisper-service on this Mac
     /// (github.com/gapsong/whisper-service).
@@ -207,6 +213,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case serverBaseURLString, language, hotkeys, launchAtLogin, keepLocalLog, livePreview, previewInterval
+        case avoidBluetoothMicrophones
         /// Pre-multi-hotkey key. Read-only, so a config written before this
         /// change still loads and keeps the user's chosen key.
         case hotkey
@@ -221,6 +228,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         // Only absent keys are legacy defaults; explicit nulls are corrupt.
         keepLocalLog = container.contains(.keepLocalLog) ? try container.decode(Bool.self, forKey: .keepLocalLog) : true
         livePreview = container.contains(.livePreview) ? try container.decode(Bool.self, forKey: .livePreview) : true
+        avoidBluetoothMicrophones = container.contains(.avoidBluetoothMicrophones)
+            ? try container.decode(Bool.self, forKey: .avoidBluetoothMicrophones) : true
         do {
             let seconds = try container.decodeIfPresent(Double.self, forKey: .previewInterval)
             previewInterval = seconds.flatMap(PreviewInterval.init(rawValue:)) ?? .standard
@@ -249,5 +258,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try container.encode(keepLocalLog, forKey: .keepLocalLog)
         try container.encode(livePreview, forKey: .livePreview)
         try container.encode(previewInterval.rawValue, forKey: .previewInterval)
+        try container.encode(avoidBluetoothMicrophones, forKey: .avoidBluetoothMicrophones)
     }
 }

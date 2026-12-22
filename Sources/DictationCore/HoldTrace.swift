@@ -27,6 +27,10 @@ struct HoldRecord: Encodable, Sendable {
         var captureDeviceName: String?
         var captureDeviceUid: String?
         var captureStartError: String?
+        var captureReason: String?
+        var outputDeviceName: String?
+        var engine: String?
+        var recovered: String?
         var engineStopped = false
         var configurationChanged = false
         var sampleCount = 0
@@ -92,6 +96,7 @@ public final class HoldTrace {
     private(set) var samples: [Int16] = []
     let device: Task<Device, Never>
     private(set) var captureDevice: Task<Device, Never>?
+    private(set) var outputDevice: Task<Device, Never>?
     private let now: () -> TimeInterval
     private let start: TimeInterval
     private var gateStart: TimeInterval?
@@ -122,6 +127,20 @@ public final class HoldTrace {
     public func capturedBy(_ device: @escaping @Sendable () -> Device) {
         captureDevice = Task.detached(priority: .userInitiated, operation: device)
     }
+
+    /// The default output at key-down: a route change there is invisible in the input fields.
+    public func routedTo(_ output: @escaping @Sendable () -> Device) {
+        outputDevice = Task.detached(priority: .userInitiated, operation: output)
+    }
+
+    public func chose(_ choice: InputPolicy.Choice) {
+        guard case .device(_, let reason) = choice else { return }
+        record.input.captureReason = reason.rawValue
+    }
+
+    public func engine(_ label: String) { record.input.engine = label }
+
+    public func recovered(_ reason: EngineFreshness.Reason) { record.input.recovered = reason.rawValue }
 
     func appliedGain(_ db: Double) { record.input.gainDb = db }
 
@@ -253,11 +272,12 @@ public struct HoldState {
         static func resolve(client: WhisperClient?, committed: Bool, engineStopped: Bool,
                             samples: [Int16], pressedAt: Date, endedAt: Date) -> Self {
             guard committed, let client else { return .discard }
-            switch (engineStopped, samples.isEmpty) {
-            case (true, _): return .failed("Microphone stopped during recording")
-            case (false, true) where endedAt < pressedAt.addingTimeInterval(0.35): return .tooShortNoAudio
-            case (false, true): return .failed("No audio captured")
-            case (false, false): return .transcribe(client)
+            switch (engineStopped, samples.isEmpty, DigitalSilence.verdict(samples)) {
+            case (true, _, _): return .failed("Microphone stopped during recording")
+            case (false, true, _) where endedAt < pressedAt.addingTimeInterval(0.35): return .tooShortNoAudio
+            case (false, true, _): return .failed("No audio captured")
+            case (false, false, .silent): return .failed(DigitalSilence.userMessage)
+            case (false, false, _): return .transcribe(client)
             }
         }
 

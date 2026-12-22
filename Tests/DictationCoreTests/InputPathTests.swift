@@ -159,7 +159,7 @@ import Testing
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let log = HoldLog(enabled: true, folder: folder)
         var holds = HoldState()
-        for (samples, stopped) in [([Int16(23), 12], true), ([], false)] {
+        for (samples, stopped) in [([Int16(23), 12], true), ([], false), ([Int16](repeating: 0, count: 4000), false)] {
             let trace = trace()
             holds.press(trace, busy: nil, startedAt: trace.record.startedAt)
             holds.started(client: WhisperClient(baseURL: AppConfig.default.serverBaseURL!))

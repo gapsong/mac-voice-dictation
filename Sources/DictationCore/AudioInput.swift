@@ -5,16 +5,79 @@ public enum CaptureBinding: Equatable, Sendable {
     case reuse(UInt32)
     case recreate(UInt32)
 
-    /// Every start rebinds and reads the format again. Notifications are diagnostic only.
-    public static func resolve(lastDeviceID: UInt32?, currentDefaultID: UInt32?) -> Self {
-        guard let id = currentDefaultID, id != 0 else { return .unavailable }
-        return lastDeviceID == id ? .reuse(id) : .recreate(id)
+    /// Every start rebinds and reads the format again. Only an engine that is still
+    /// fresh for the same device is reused; anything that happened to it while idle
+    /// (route or configuration change) makes the next key-down build a new one.
+    public static func resolve(engine: EngineFreshness, device: UInt32?) -> Self {
+        guard let id = device, id != 0 else { return .unavailable }
+        return engine == .fresh(id) ? .reuse(id) : .recreate(id)
     }
 
     /// A failed start on a reused graph gets one fresh attempt, never a loop.
     package var retryAfterStartFailure: Self? {
         guard case .reuse(let id) = self else { return nil }
         return .recreate(id)
+    }
+
+    /// Hold-log label: why this hold got a new engine, or that it reused the old one.
+    package func engineLabel(_ engine: EngineFreshness) -> String {
+        switch (self, engine) {
+        case (.reuse, _): return "reused"
+        case (.unavailable, _): return "none"
+        case (.recreate, .stale(let reason)): return reason.rawValue
+        case (.recreate, .absent): return "new"
+        case (.recreate, .starting): return EngineFreshness.Reason.noBuffer.rawValue
+        case (.recreate, .fresh): return "device_changed"
+        }
+    }
+}
+
+/// Whether the retained `AVAudioEngine` may serve the next hold. On macOS the engine
+/// is also tied to the default output, so switching the output (AirPods put on) while
+/// idle can leave a reused engine delivering exact zeros. Events arrive from any thread.
+public enum EngineFreshness: Equatable, Sendable {
+    case absent
+    /// Our own bind/start window, until the first buffer: binding the input unit and
+    /// starting the engine post configuration changes of their own (PR #24).
+    case starting(UInt32)
+    case fresh(UInt32)
+    case stale(Reason)
+
+    public enum Reason: String, Sendable {
+        case configurationChanged = "configuration_changed"
+        case outputRouteChanged = "output_route_changed"
+        case inputRouteChanged = "input_route_changed"
+        case startFailed = "start_failed"
+        case noBuffer = "no_buffer"
+        case digitalSilence = "digital_silence"
+    }
+
+    public enum Route: Sendable { case input, output }
+
+    public enum Event: Equatable, Sendable {
+        case binding(UInt32)
+        case firstBuffer
+        case configurationChanged
+        case routeChanged(Route)
+        case startFailed
+        case digitalSilence
+        case stopped
+    }
+
+    public func resolve(_ event: Event) -> Self {
+        switch (self, event) {
+        case (_, .binding(let id)): return .starting(id)
+        case (.absent, _), (.stale, _): return self
+        case (.starting(let id), .firstBuffer): return .fresh(id)
+        case (.starting, .configurationChanged): return self
+        case (.starting, .stopped): return .stale(.noBuffer)
+        case (.fresh, .configurationChanged): return .stale(.configurationChanged)
+        case (_, .routeChanged(.output)): return .stale(.outputRouteChanged)
+        case (_, .routeChanged(.input)): return .stale(.inputRouteChanged)
+        case (_, .startFailed): return .stale(.startFailed)
+        case (_, .digitalSilence): return .stale(.digitalSilence)
+        case (.fresh, .firstBuffer), (.fresh, .stopped): return self
+        }
     }
 }
 
