@@ -100,6 +100,26 @@ public enum PreviewInterval: Double, CaseIterable, Sendable {
     case one = 1, standard = 1.25, oneAndAHalf = 1.5, two = 2, three = 3
 }
 
+/// What an install had saved before this launch. The local log default follows
+/// this history, so a fresh install keeps nothing on disk while an install from
+/// before the setting existed keeps the log it may rely on.
+public enum SavedSettings: Equatable, Sendable {
+    /// Nothing saved yet: a fresh install.
+    case none
+    /// Readable settings; `nil` if written before the log setting existed.
+    case saved(keepLocalLog: Bool?)
+    /// Settings exist but can't be decoded.
+    case unreadable
+
+    public var keepLocalLog: Bool {
+        switch self {
+        case .none: return false
+        case .saved(let explicit): return explicit ?? true
+        case .unreadable: return false
+        }
+    }
+}
+
 /// All persisted settings.
 public struct AppConfig: Codable, Equatable, Sendable {
     public var serverBaseURLString: String
@@ -125,7 +145,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         language: WhisperLanguage,
         hotkeys: [HotkeyConfig],
         launchAtLogin: Bool,
-        keepLocalLog: Bool = true,
+        keepLocalLog: Bool = SavedSettings.none.keepLocalLog,
         livePreview: Bool = true,
         previewInterval: PreviewInterval = .standard,
         avoidBluetoothMicrophones: Bool = true
@@ -226,7 +246,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         launchAtLogin = try container.decode(Bool.self, forKey: .launchAtLogin)
 
         // Only absent keys are legacy defaults; explicit nulls are corrupt.
-        keepLocalLog = container.contains(.keepLocalLog) ? try container.decode(Bool.self, forKey: .keepLocalLog) : true
+        let savedLog = container.contains(.keepLocalLog) ? try container.decode(Bool.self, forKey: .keepLocalLog) : nil
+        keepLocalLog = SavedSettings.saved(keepLocalLog: savedLog).keepLocalLog
         livePreview = container.contains(.livePreview) ? try container.decode(Bool.self, forKey: .livePreview) : true
         avoidBluetoothMicrophones = container.contains(.avoidBluetoothMicrophones)
             ? try container.decode(Bool.self, forKey: .avoidBluetoothMicrophones) : true

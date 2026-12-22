@@ -142,6 +142,61 @@ import Foundation
         #expect(reloaded == config)
     }
 
+    // MARK: - Local log default by install history
+
+    /// What an install had saved before this launch, in the store's own format.
+    enum Stored: CustomTestStringConvertible, Sendable {
+        case nothing
+        case json(String)
+        case notData
+
+        var testDescription: String {
+            switch self {
+            case .nothing: return "nothing saved (fresh install)"
+            case .json(let text): return "saved \(text)"
+            case .notData: return "saved a non-Data value"
+            }
+        }
+    }
+
+    static let base = #""serverBaseURLString":"http://127.0.0.1:9876","language":"de","launchAtLogin":false"#
+
+    @Test(arguments: [
+        (Stored.nothing, false, false),
+        (.json("{\(AppConfigTests.base)}"), true, false),
+        (.json("{\(AppConfigTests.base),\"keepLocalLog\":true}"), true, false),
+        (.json("{\(AppConfigTests.base),\"keepLocalLog\":false}"), false, false),
+        (.json("{bad"), false, true),
+        (.json("{\(AppConfigTests.base),\"keepLocalLog\":null}"), false, true),
+        (.notData, false, true),
+    ] as [(Stored, Bool, Bool)])
+    func localLogFollowsInstallHistory(stored: Stored, keepLocalLog: Bool, unreadable: Bool) {
+        let suiteName = "AppConfigTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        switch stored {
+        case .nothing: break
+        case .json(let text): defaults.set(Data(text.utf8), forKey: "AppConfig")
+        case .notData: defaults.set("not data", forKey: "AppConfig")
+        }
+        let store = UserDefaultsConfigStore(defaults: defaults)
+        let config = store.load()
+        #expect(config.keepLocalLog == keepLocalLog)
+        #expect(store.loadFailed == unreadable)
+    }
+
+    @Test func freshInstallRecordsItsLogChoiceOnFirstLaunch() throws {
+        let suiteName = "AppConfigTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        _ = UserDefaultsConfigStore(defaults: defaults).load()
+        // Written explicitly, so a later version never takes this install for
+        // one from before the setting existed.
+        let data = try #require(defaults.data(forKey: "AppConfig"))
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["keepLocalLog"] as? Bool == false)
+    }
+
     @Test func configBeforeLivePreviewKeepsUserSettings() throws {
         let json = #"{"serverBaseURLString":"https://example.test","language":"de","launchAtLogin":true,"hotkeys":[{"trigger":{"regularKey":{"keyCode":105}},"displayName":"F13"}]}"#
         let loaded = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
