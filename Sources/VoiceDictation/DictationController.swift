@@ -75,15 +75,18 @@ final class DictationController {
             pressed?.captureFailed("\(name) permission missing")
             status = .needsPermission(name)
         case .capture:
-            let choice = config.inputPolicy.resolve(defaultID: defaultID, inputs: AudioCapture.inputDevices())
+            let inputs = AudioCapture.inputDevices()
+            let choice = config.inputPolicy.resolve(defaultID: defaultID, inputs: inputs)
             pressed?.chose(choice)
-            startCapture(deviceID: choice.id, client: client, pressed: pressed)
+            let silence = DigitalSilence.start(for: choice.transport(in: inputs) ?? .other)
+            startCapture(deviceID: choice.id, silence: silence, client: client, pressed: pressed)
         }
     }
 
-    private func startCapture(deviceID: UInt32?, client: WhisperClient, pressed: HoldTrace?) {
+    private func startCapture(deviceID: UInt32?, silence: DigitalSilence, client: WhisperClient,
+                              pressed: HoldTrace?) {
         do {
-            try audio.start(deviceID: deviceID, trace: pressed)
+            try audio.start(deviceID: deviceID, silence: silence, trace: pressed)
         } catch {
             pressed?.captureFailed(String(describing: error))
             status = .error("Mic unavailable")

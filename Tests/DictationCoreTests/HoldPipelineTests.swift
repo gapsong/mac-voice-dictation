@@ -42,11 +42,14 @@ import Testing
 
     private static let silenceRows: [(Bool, Bool, Bool, PCM, Double, End)] = [
         (PCM.zeros(4000), false, End.fail("Microphone delivers silence")), // no server request
+        (.zeros(16000), false, .fail("Microphone delivers silence")),     // zeros for the whole hold
         (.zeros(4000), true, .fail("Microphone stopped during recording")),
-        (.then(.zeros(4000), .raw([1])), false, .fail("Microphone delivers silence")),
-        (.then(.zeros(3999), .raw([1])), false, .send), // one LSB: a live mic
-        (.zeros(3999), false, .send),                   // too short to judge
-        (.quiet(8000), false, .send),                   // quiet room, -60 dBFS
+        (.then(.zeros(4000), .quiet(8000)), false, .send),                 // leading zeros, then speech
+        (.then(.zeros(8000), .raw([1])), false, .send),                    // HFP warm-up, any signal counts
+        (.then(.quiet(4000), .zeros(8000)), false, .send),                 // speech, then a dead route
+        (.then(.zeros(3999), .raw([1])), false, .send),                    // one LSB: a live mic
+        (.zeros(3999), false, .send),                                      // too short to judge
+        (.quiet(8000), false, .send),                                      // quiet room, -60 dBFS
     ].map { pcm, stopped, end in (true, true, stopped, pcm, 1, end) }
 
     @Test(arguments: [

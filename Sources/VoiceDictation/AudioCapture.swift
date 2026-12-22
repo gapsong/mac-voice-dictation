@@ -108,16 +108,17 @@ final class AudioCapture {
     }
 
     /// The trace and the engine use the same key-down choice of capture device.
-    @MainActor func start(deviceID: AudioDeviceID?, trace: HoldTrace?) throws {
+    /// `silence` starts the in-hold guard for that device's transport.
+    @MainActor func start(deviceID: AudioDeviceID?, silence: DigitalSilence, trace: HoldTrace?) throws {
         let freshness = watch.freshness
         let binding = CaptureBinding.resolve(engine: freshness, device: deviceID)
         trace?.engine(binding.engineLabel(freshness))
         self.trace = trace
         do {
-            try start(binding, trace: trace, silence: .start)
+            try start(binding, trace: trace, silence: silence)
         } catch CaptureError.engineStartFailed(let message) {
             guard let retry = binding.retryAfterStartFailure else { throw CaptureError.engineStartFailed(message) }
-            try start(retry, trace: trace, silence: .start)
+            try start(retry, trace: trace, silence: silence)
         }
     }
 
@@ -200,7 +201,7 @@ final class AudioCapture {
     }
 
     /// Same hold, same device, new engine. The silent one keeps recording until the
-    /// new one runs, so a failed rebuild still ends with the silence verdict.
+    /// new one runs; a failed rebuild leaves the release verdict to decide.
     @MainActor private func rebuild(after engine: AVAudioEngine) {
         guard let silent = recording, silent.engine === engine, let id = last?.id else { return }
         do {

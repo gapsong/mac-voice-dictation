@@ -126,27 +126,38 @@ struct AudioInputTests {
 
     private static let window = DigitalSilence.window
 
-    /// The last column counts rebuilds the capture would start within this hold.
-    private static let silences: [([Step], DigitalSilence, Int)] = [
-        ([.buffer(.zeros(window)), .restarted, .buffer(.quiet(window))], .signal, 1), // zeros, then audio after the rebuild
-        ([.buffer(.zeros(window)), .restarted, .buffer(.zeros(window))], .silent, 1), // zeros persist
-        ([.buffer(.zeros(window)), .buffer(.zeros(window)), .restarted, .buffer(.zeros(window - 1)), .buffer(.raw([0]))],
+    /// Rows start from the capture device's transport; the last column counts rebuilds
+    /// the capture would start within this hold. The live guard never ends a hold.
+    private static let silences: [(InputDevice.Transport, [Step], DigitalSilence, Int)] = [
+        (.builtIn, [.buffer(.zeros(window))], .restart, 1),                                      // restart once
+        (.builtIn, [.buffer(.zeros(window)), .restarted, .buffer(.quiet(window))], .signal, 1), // then audio
+        (.builtIn, [.buffer(.zeros(window)), .restarted, .buffer(.zeros(window))], .silent, 1), // zeros persist
+        // Rebuilt, zeros again, then speech: no second rebuild; the release verdict decides.
+        (.builtIn, [.buffer(.zeros(window)), .restarted, .buffer(.zeros(window)), .buffer(.quiet(window))], .silent, 1),
+        (.usb, [.buffer(.zeros(window)), .buffer(.zeros(window)), .restarted, .buffer(.zeros(window - 1)),
+                .buffer(.raw([0]))], .silent, 1),
+        // Hands-free Bluetooth warms up with zeros: never rebuild mid-hold.
+        (.bluetooth, [.buffer(.zeros(2 * window))], .silent, 0),
+        (.bluetooth, [.buffer(.zeros(2 * window)), .buffer(.quiet(window))], .silent, 0),
+        (.bluetooth, [.buffer(.then(.zeros(window - 1), .quiet(window)))], .signal, 0),
+        (.other, [.buffer(.zeros(window))], .restart, 1),
+        (.builtIn, [.buffer(.quiet(window))], .signal, 0),                            // real quiet audio must not trigger
+        (.builtIn, [.buffer(.then(.zeros(window - 1), .raw([1])))], .signal, 0),     // one LSB of dither is a live mic
+        (.builtIn, [.buffer(.raw([])), .buffer(.raw([])), .buffer(.raw([]))],
+         .listening(zeros: 0, rebuilds: .one), 0),                                    // empty buffers
+        (.builtIn, [.buffer(.zeros(2000))], .listening(zeros: 2000, rebuilds: .one), 0), // very short hold
+        (.wired, [.buffer(.zeros(1365)), .buffer(.zeros(1365)), .buffer(.zeros(1269))],
+         .listening(zeros: window - 1, rebuilds: .one), 0),
+        (.builtIn, [.buffer(.zeros(2000)), .buffer(.then(.zeros(2000), .quiet(window)))], .restart, 1),
+        (.builtIn, [.buffer(.quiet(window)), .buffer(.zeros(2 * window))], .signal, 0), // audio first, then a pause
+        (.builtIn, [.restarted, .buffer(.zeros(window))], .restart, 1),               // a stray restart costs nothing
+        (.builtIn, [.buffer(.zeros(window)), .buffer(.quiet(window)), .restarted, .restarted, .buffer(.zeros(window))],
          .silent, 1),
-        ([.buffer(.quiet(window))], .signal, 0),                                 // real quiet audio must not trigger
-        ([.buffer(.then(.zeros(window - 1), .raw([1])))], .signal, 0),          // one LSB of dither is a live mic
-        ([.buffer(.raw([])), .buffer(.raw([])), .buffer(.raw([]))], .start, 0), // empty buffers
-        ([.buffer(.zeros(2000))], .listening(zeros: 2000, attempt: .first), 0), // very short hold
-        ([.buffer(.zeros(1365)), .buffer(.zeros(1365)), .buffer(.zeros(1269))],
-         .listening(zeros: window - 1, attempt: .first), 0),
-        ([.buffer(.zeros(2000)), .buffer(.then(.zeros(2000), .quiet(window)))], .restart, 1),
-        ([.buffer(.quiet(window)), .buffer(.zeros(2 * window))], .signal, 0),   // audio first, then a pause
-        ([.restarted, .buffer(.zeros(window))], .restart, 1),                    // a stray restart does not use up the rebuild
-        ([.buffer(.zeros(window)), .buffer(.quiet(window)), .restarted, .restarted, .buffer(.zeros(window))], .silent, 1),
     ]
 
     @Test(arguments: silences)
-    func silence(steps: [Step], expected: DigitalSilence, rebuilds: Int) {
-        var state = DigitalSilence.start, count = 0
+    func silence(transport: InputDevice.Transport, steps: [Step], expected: DigitalSilence, rebuilds: Int) {
+        var state = DigitalSilence.start(for: transport), count = 0
         for step in steps {
             let next = state.resolve(step.event)
             if next == .restart, state != .restart { count += 1 }
@@ -159,31 +170,33 @@ struct AudioInputTests {
     private static let builtIn = kAudioDeviceTransportTypeBuiltIn, usb = kAudioDeviceTransportTypeUSB
     private static let airPods = kAudioDeviceTransportTypeBluetooth, le = kAudioDeviceTransportTypeBluetoothLE
     private static let virtual = kAudioDeviceTransportTypeVirtual, thunderbolt = kAudioDeviceTransportTypeThunderbolt
-    private static let inputs: [(InputPolicy, UInt32?, [(UInt32, UInt32)], InputPolicy.Choice)] = [
-        (.avoidBluetooth, 1, [(1, builtIn)], .device(1, .systemDefault)),
-        (.avoidBluetooth, 2, [(1, builtIn), (2, airPods)], .device(1, .bluetoothAvoided)),
-        (.avoidBluetooth, 2, [(1, builtIn), (2, airPods), (3, usb)], .device(3, .bluetoothAvoided)),
-        (.avoidBluetooth, 2, [(2, airPods)], .device(2, .onlyBluetooth)),
-        (.systemDefault, 2, [(1, builtIn), (2, airPods), (3, usb)], .device(2, .systemDefault)),
-        (.avoidBluetooth, 0, [(1, builtIn)], .unavailable),
-        (.avoidBluetooth, nil, [(1, builtIn), (2, airPods)], .unavailable),
-        (.avoidBluetooth, 2, [(2, le), (1, builtIn)], .device(1, .bluetoothAvoided)),
-        (.avoidBluetooth, 2, [(2, airPods), (4, virtual), (1, builtIn), (5, thunderbolt)], .device(5, .bluetoothAvoided)),
-        (.avoidBluetooth, 2, [(2, airPods), (4, virtual)], .device(2, .onlyBluetooth)),
-        (.avoidBluetooth, 3, [(3, usb), (1, builtIn), (2, airPods)], .device(3, .systemDefault)),
-        (.avoidBluetooth, 4, [(4, virtual), (1, builtIn)], .device(4, .systemDefault)),
-        (.avoidBluetooth, 9, [(1, builtIn)], .device(9, .systemDefault)), // default not listed yet
+    private static let inputs: [(InputPolicy, UInt32?, [(UInt32, UInt32)], InputPolicy.Choice, InputDevice.Transport?)] = [
+        (.avoidBluetooth, 1, [(1, builtIn)], .device(1, .systemDefault), .builtIn),
+        (.avoidBluetooth, 2, [(1, builtIn), (2, airPods)], .device(1, .bluetoothAvoided), .builtIn),
+        (.avoidBluetooth, 2, [(1, builtIn), (2, airPods), (3, usb)], .device(3, .bluetoothAvoided), .usb),
+        (.avoidBluetooth, 2, [(2, airPods)], .device(2, .onlyBluetooth), .bluetooth),
+        (.systemDefault, 2, [(1, builtIn), (2, airPods), (3, usb)], .device(2, .systemDefault), .bluetooth),
+        (.avoidBluetooth, 0, [(1, builtIn)], .unavailable, nil),
+        (.avoidBluetooth, nil, [(1, builtIn), (2, airPods)], .unavailable, nil),
+        (.avoidBluetooth, 2, [(2, le), (1, builtIn)], .device(1, .bluetoothAvoided), .builtIn),
+        (.avoidBluetooth, 2, [(2, airPods), (4, virtual), (1, builtIn), (5, thunderbolt)], .device(5, .bluetoothAvoided), .wired),
+        (.avoidBluetooth, 2, [(2, airPods), (4, virtual)], .device(2, .onlyBluetooth), .bluetooth),
+        (.avoidBluetooth, 3, [(3, usb), (1, builtIn), (2, airPods)], .device(3, .systemDefault), .usb),
+        (.avoidBluetooth, 4, [(4, virtual), (1, builtIn)], .device(4, .systemDefault), .other),
+        (.avoidBluetooth, 9, [(1, builtIn)], .device(9, .systemDefault), .other), // default not listed yet
         // The device list changes mid-session: USB headset unplugged, then replugged.
-        (.avoidBluetooth, 2, [(2, airPods), (3, usb), (1, builtIn)], .device(3, .bluetoothAvoided)),
-        (.avoidBluetooth, 2, [(2, airPods), (1, builtIn)], .device(1, .bluetoothAvoided)),
-        (.avoidBluetooth, 2, [(2, airPods), (6, usb), (1, builtIn)], .device(6, .bluetoothAvoided)),
+        (.avoidBluetooth, 2, [(2, airPods), (3, usb), (1, builtIn)], .device(3, .bluetoothAvoided), .usb),
+        (.avoidBluetooth, 2, [(2, airPods), (1, builtIn)], .device(1, .bluetoothAvoided), .builtIn),
+        (.avoidBluetooth, 2, [(2, airPods), (6, usb), (1, builtIn)], .device(6, .bluetoothAvoided), .usb),
     ]
 
     @Test(arguments: inputs)
-    func input(policy: InputPolicy, defaultID: UInt32?, devices: [(UInt32, UInt32)], expected: InputPolicy.Choice) {
+    func input(policy: InputPolicy, defaultID: UInt32?, devices: [(UInt32, UInt32)], expected: InputPolicy.Choice,
+               transport: InputDevice.Transport?) {
         let inputs = devices.map { InputDevice(id: $0.0, transport: .init(coreAudio: $0.1)) }
         let choice = policy.resolve(defaultID: defaultID, inputs: inputs)
         #expect(choice == expected)
+        #expect(choice.transport(in: inputs) == transport)
     }
 
     private static let silence = [Int16](repeating: 0, count: 126)

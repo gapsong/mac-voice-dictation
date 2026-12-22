@@ -52,6 +52,12 @@ public enum InputPolicy: Equatable, Sendable {
             guard case .device(let id, _) = self else { return nil }
             return id
         }
+
+        /// Decides the in-hold silence guard. An unlisted device counts as `.other`.
+        public func transport(in inputs: [InputDevice]) -> InputDevice.Transport? {
+            guard case .device(let id, _) = self else { return nil }
+            return inputs.first { $0.id == id }?.transport ?? .other
+        }
     }
 
     /// Preferred replacements for a Bluetooth default, best first.

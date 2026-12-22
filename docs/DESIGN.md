@@ -96,8 +96,10 @@ buffer don’t count; rebuilding for those would cost every hold a new engine.
 `DigitalSilence` checks the first 250 ms of each hold (about three taps): a live mic
 always carries some noise, so a full window of exact zeros means a dead route.
 The capture builds a new engine once per hold and keeps recording on the old one until
-the new one runs. Persistent zeros end the hold with “Microphone delivers silence”
-without a server request. Shorter holds and any nonzero sample pass unchanged.
+the new one runs. Bluetooth inputs never rebuild mid-hold, because their call profile
+often starts with zeros. The guard never ends a hold. At release, a capture of at least
+250 ms made only of exact zeros fails with “Microphone delivers silence” without a server
+request. Any nonzero sample sends the whole capture, leading zeros included.
 
 ## Server contract
 
