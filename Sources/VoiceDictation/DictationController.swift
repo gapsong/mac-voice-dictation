@@ -78,15 +78,16 @@ final class DictationController {
             let inputs = AudioCapture.inputDevices()
             let choice = config.inputPolicy.resolve(defaultID: defaultID, inputs: inputs)
             pressed?.chose(choice)
-            let silence = DigitalSilence.start(for: choice.transport(in: inputs) ?? .other)
-            startCapture(deviceID: choice.id, silence: silence, client: client, pressed: pressed)
+            let route = choice.route(in: inputs) ?? CaptureRoute(transport: .other, isSystemDefault: false)
+            let silence = DigitalSilence.start(for: route.transport)
+            startCapture(deviceID: choice.id, route: route, silence: silence, client: client, pressed: pressed)
         }
     }
 
-    private func startCapture(deviceID: UInt32?, silence: DigitalSilence, client: WhisperClient,
-                              pressed: HoldTrace?) {
+    private func startCapture(deviceID: UInt32?, route: CaptureRoute, silence: DigitalSilence,
+                              client: WhisperClient, pressed: HoldTrace?) {
         do {
-            try audio.start(deviceID: deviceID, silence: silence, trace: pressed)
+            try audio.start(deviceID: deviceID, route: route, silence: silence, trace: pressed)
         } catch {
             pressed?.captureFailed(String(describing: error))
             status = .error("Mic unavailable")
@@ -122,9 +123,9 @@ final class DictationController {
     func endRecording(committed: Bool, reason: String, endedAt: Date = Date()) {
         let currentPreview = preview
         preview = nil
-        let (samples, stopped, changed) = audio.stop()
+        let (samples, stopped, changed, exposure) = audio.stop()
         let release = holds.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
-                                    engineStopped: stopped, configurationChanged: changed)
+                                    engineStopped: stopped, configurationChanged: changed, exposure: exposure)
         switch release {
         case .discard, .tooShortNoAudio, .failed:
             currentPreview?.stop()

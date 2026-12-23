@@ -104,6 +104,31 @@ import Testing
         }
     }
 
+    /// A call holds the built-in mic: an all-zero hold names the call, not a dead route.
+    @Test(arguments: [
+        (PCM.zeros(4000), InputShape.Exposure.sharedWithCall, false, End.fail(InputShape.Exposure.callMessage)),
+        (.zeros(16000), .sharedWithCall, false, .fail(InputShape.Exposure.callMessage)),
+        (.zeros(4000), .normal, false, .fail("Microphone delivers silence")),
+        (.then(.zeros(8000), .raw([1])), .sharedWithCall, false, .send),   // any signal still goes out
+        (.quiet(8000), .sharedWithCall, false, .send),
+        (.zeros(3999), .sharedWithCall, false, .send),                     // too short to judge
+        (.zeros(4000), .sharedWithCall, true, .fail("Microphone stopped during recording")),
+    ])
+    @MainActor func callSilence(pcm: PCM, exposure: InputShape.Exposure, stopped: Bool, expected: End) {
+        let start = Date(timeIntervalSinceReferenceDate: 100)
+        let client = WhisperClient(baseURL: URL(string: "https://example.test")!)
+        var holds = HoldState()
+        holds.press(nil, busy: nil, startedAt: start)
+        holds.started(client: client)
+        let result = holds.release(committed: true, reason: "key_up", samples: pcm.samples,
+                                   endedAt: start.addingTimeInterval(1), engineStopped: stopped, exposure: exposure)
+        switch result {
+        case .failed(let reason): #expect(expected == .fail(reason))
+        case .transcribe: #expect(expected == .send)
+        case .discard, .tooShortNoAudio: Issue.record("Committed hold with audio: \(result)")
+        }
+    }
+
     @Test(arguments: [12_799, 12_800, 12_801])
     @MainActor func releaseBeforeDraftRuns(count: Int) async {
         var displayed: [String?] = []
