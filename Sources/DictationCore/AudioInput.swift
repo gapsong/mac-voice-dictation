@@ -13,6 +13,14 @@ public enum CaptureBinding: Equatable, Sendable {
         return engine == .fresh(id) ? .reuse(id) : .recreate(id)
     }
 
+    /// Voice processing always runs on a new engine: a reused graph keeps its plain I/O unit.
+    package func hosting(_ mode: CaptureMode) -> Self? {
+        switch (self, mode) {
+        case (.reuse(let id), .voiceProcessing): return .recreate(id)
+        case (.reuse, _), (.recreate, _), (.unavailable, _): return nil
+        }
+    }
+
     /// A failed start on a reused graph gets one fresh attempt, never a loop.
     package var retryAfterStartFailure: Self? {
         guard case .reuse(let id) = self else { return nil }
@@ -50,6 +58,9 @@ public enum EngineFreshness: Equatable, Sendable {
         case startFailed = "start_failed"
         case noBuffer = "no_buffer"
         case digitalSilence = "digital_silence"
+        /// Never reused: a retained voice-processing unit keeps the built-in mic in its
+        /// quiet call mode for every other app.
+        case voiceProcessing = "voice_processing"
     }
 
     public enum Route: Sendable { case input, output }
@@ -61,12 +72,15 @@ public enum EngineFreshness: Equatable, Sendable {
         case routeChanged(Route)
         case startFailed
         case digitalSilence
+        case mode(CaptureMode)
         case stopped
     }
 
     public func resolve(_ event: Event) -> Self {
         switch (self, event) {
         case (_, .binding(let id)): return .starting(id)
+        case (_, .mode(.voiceProcessing)): return .stale(.voiceProcessing)
+        case (_, .mode(.plain)), (_, .mode(.plainFallback)): return self
         case (.absent, _), (.stale, _): return self
         case (.starting(let id), .firstBuffer): return .fresh(id)
         case (.starting, .configurationChanged): return self
@@ -77,6 +91,14 @@ public enum EngineFreshness: Equatable, Sendable {
         case (_, .startFailed): return .stale(.startFailed)
         case (_, .digitalSilence): return .stale(.digitalSilence)
         case (.fresh, .firstBuffer), (.fresh, .stopped): return self
+        }
+    }
+
+    /// After a hold stops, only an engine that may serve the next one stays alive.
+    public var retainsEngine: Bool {
+        switch self {
+        case .starting, .fresh: return true
+        case .absent, .stale: return false
         }
     }
 }

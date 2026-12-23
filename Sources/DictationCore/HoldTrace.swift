@@ -31,6 +31,9 @@ struct HoldRecord: Encodable, Sendable {
         var outputDeviceName: String?
         var engine: String?
         var recovered: String?
+        var channels: UInt32?
+        var layoutTag: String?
+        var captureMode: String?
         var engineStopped = false
         var configurationChanged = false
         var sampleCount = 0
@@ -141,6 +144,13 @@ public final class HoldTrace {
     public func engine(_ label: String) { record.input.engine = label }
 
     public func recovered(_ reason: EngineFreshness.Reason) { record.input.recovered = reason.rawValue }
+
+    /// The input shape before any voice processing, and the mode the capture runs in.
+    public func captured(_ shape: InputShape, mode: CaptureMode) {
+        record.input.channels = shape.channels
+        record.input.layoutTag = shape.layoutLabel
+        record.input.captureMode = mode.rawValue
+    }
 
     func appliedGain(_ db: Double) { record.input.gainDb = db }
 
@@ -270,13 +280,13 @@ public struct HoldState {
         case transcribe(WhisperClient)
 
         static func resolve(client: WhisperClient?, committed: Bool, engineStopped: Bool,
-                            samples: [Int16], pressedAt: Date, endedAt: Date) -> Self {
+                            samples: [Int16], exposure: InputShape.Exposure, pressedAt: Date, endedAt: Date) -> Self {
             guard committed, let client else { return .discard }
             switch (engineStopped, samples.isEmpty, DigitalSilence.verdict(samples)) {
             case (true, _, _): return .failed("Microphone stopped during recording")
             case (false, true, _) where endedAt < pressedAt.addingTimeInterval(0.35): return .tooShortNoAudio
             case (false, true, _): return .failed("No audio captured")
-            case (false, false, .silent): return .failed(DigitalSilence.userMessage)
+            case (false, false, .silent): return .failed(exposure.silenceMessage)
             case (false, false, _): return .transcribe(client)
             }
         }
@@ -297,9 +307,10 @@ public struct HoldState {
     }
 
     public mutating func release(committed: Bool, reason: String, samples: [Int16], endedAt: Date = Date(),
-                                 engineStopped: Bool = false, configurationChanged: Bool = false) -> Release {
+                                 engineStopped: Bool = false, configurationChanged: Bool = false,
+                                 exposure: InputShape.Exposure = .normal) -> Release {
         let outcome = Release.resolve(client: recordingClient, committed: committed, engineStopped: engineStopped,
-                                      samples: samples, pressedAt: pressedAt, endedAt: endedAt)
+                                      samples: samples, exposure: exposure, pressedAt: pressedAt, endedAt: endedAt)
         pressed?.release(committed: committed, reason: outcome.logReason(reason), samples: samples, endedAt: endedAt,
                          engineStopped: engineStopped, configurationChanged: configurationChanged)
         recordingClient = nil

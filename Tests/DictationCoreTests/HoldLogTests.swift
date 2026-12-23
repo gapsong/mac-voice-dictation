@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import Testing
 @testable import DictationCore
@@ -80,6 +81,8 @@ import Testing
         hold.chose(.device(2, .bluetoothAvoided))
         hold.engine("output_route_changed")
         hold.recovered(.digitalSilence)
+        hold.captured(.init(channels: 3, layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 3, transport: .builtIn,
+                            isSystemDefault: true), mode: .plainFallback)
         hold.appliedGain(0)
         let pcm = [Int16](repeating: 0, count: 32000)
         hold.status(.recording)
@@ -129,6 +132,9 @@ import Testing
         #expect(input["capture_reason"] as? String == "bluetooth_avoided")
         #expect(input["engine"] as? String == "output_route_changed")
         #expect(input["recovered"] as? String == "digital_silence")
+        #expect(input["channels"] as? Int == 3)
+        #expect(input["layout_tag"] as? String == "0x00930003")
+        #expect(input["capture_mode"] as? String == "plain_fallback")
         #expect(input["gain_db"] as? Double == 0)
         #expect(input["configuration_changed"] as? Bool == true)
         #expect(input["peak_dbfs"] as? Double == -120)

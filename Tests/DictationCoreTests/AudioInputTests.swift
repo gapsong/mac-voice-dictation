@@ -38,6 +38,7 @@ struct AudioInputTests {
         (.stale(.inputRouteChanged), 2, .recreate(2), "input_route_changed"),
         (.stale(.configurationChanged), 2, .recreate(2), "configuration_changed"),
         (.stale(.digitalSilence), 2, .recreate(2), "digital_silence"),
+        (.stale(.voiceProcessing), 2, .recreate(2), "voice_processing"), // the hold during a call
         (.starting(2), 2, .recreate(2), "no_buffer"),
         (.fresh(2), nil, .unavailable, "none"), // unplugged during a hold
         (.fresh(1), 0, .unavailable, "none"),   // kAudioObjectUnknown
@@ -77,6 +78,18 @@ struct AudioInputTests {
         ([.binding(1), .firstBuffer, .stopped, .routeChanged(.output), .binding(1), .configurationChanged, .firstBuffer,
           .stopped], .fresh(1), .reuse(1)),
         ([.binding(2), .firstBuffer, .stopped], .fresh(2), .recreate(1)),
+        // A voice-processing engine is never reused; the next hold builds a new one and,
+        // once the call has ended, runs it plain again.
+        ([.binding(1), .mode(.voiceProcessing), .firstBuffer, .stopped], .stale(.voiceProcessing), .recreate(1)),
+        ([.binding(1), .mode(.voiceProcessing), .configurationChanged, .firstBuffer, .configurationChanged, .stopped],
+         .stale(.voiceProcessing), .recreate(1)),
+        ([.binding(1), .mode(.voiceProcessing), .stopped, .binding(1), .mode(.plain), .firstBuffer, .stopped],
+         .fresh(1), .reuse(1)),
+        ([.binding(1), .mode(.plain), .firstBuffer, .stopped], .fresh(1), .reuse(1)),
+        ([.binding(1), .mode(.plainFallback), .firstBuffer, .stopped], .fresh(1), .reuse(1)),
+        ([.binding(1), .firstBuffer, .mode(.voiceProcessing), .stopped], .stale(.voiceProcessing), .recreate(1)),
+        ([.binding(1), .mode(.voiceProcessing), .startFailed, .binding(1), .mode(.plainFallback), .firstBuffer,
+          .stopped], .fresh(1), .reuse(1)),
     ]
 
     @Test(arguments: freshness)
@@ -92,6 +105,39 @@ struct AudioInputTests {
     ])
     func startFailure(binding: CaptureBinding, retry: CaptureBinding?) {
         #expect(binding.retryAfterStartFailure == retry)
+    }
+
+    @Test(arguments: [
+        (CaptureBinding.reuse(2), CaptureMode.voiceProcessing, CaptureBinding.recreate(2) as CaptureBinding?),
+        (.reuse(2), .plain, nil), (.reuse(2), .plainFallback, nil),
+        (.recreate(2), .voiceProcessing, nil), (.recreate(2), .plain, nil),
+        (.unavailable, .voiceProcessing, nil),
+    ])
+    func hosting(binding: CaptureBinding, mode: CaptureMode, fresh: CaptureBinding?) {
+        #expect(binding.hosting(mode) == fresh)
+    }
+
+    /// Stopping releases every engine the next hold would not reuse, so a voice-processing
+    /// unit cannot keep the built-in mic in its quiet call mode.
+    @Test(arguments: [
+        (EngineFreshness.absent, false), (.starting(1), true), (.fresh(1), true),
+        (.stale(.voiceProcessing), false), (.stale(.configurationChanged), false), (.stale(.noBuffer), false),
+    ])
+    func retainsEngine(state: EngineFreshness, retained: Bool) {
+        #expect(state.retainsEngine == retained)
+    }
+
+    @Test(arguments: [
+        (InputPolicy.Choice.device(1, .systemDefault), CaptureRoute(transport: .builtIn, isSystemDefault: true)
+            as CaptureRoute?),
+        (.device(1, .bluetoothAvoided), CaptureRoute(transport: .builtIn, isSystemDefault: false)),
+        (.device(2, .onlyBluetooth), CaptureRoute(transport: .bluetooth, isSystemDefault: true)),
+        (.device(9, .systemDefault), CaptureRoute(transport: .other, isSystemDefault: true)), // not listed yet
+        (.unavailable, nil),
+    ])
+    func route(choice: InputPolicy.Choice, expected: CaptureRoute?) {
+        let inputs = [InputDevice(id: 1, transport: .builtIn), InputDevice(id: 2, transport: .bluetooth)]
+        #expect(choice.route(in: inputs) == expected)
     }
 
     typealias Event = CaptureObservation.Event

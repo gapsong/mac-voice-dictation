@@ -101,6 +101,36 @@ often starts with zeros. The guard never ends a hold. At release, a capture of a
 250 ms made only of exact zeros fails with “Microphone delivers silence” without a server
 request. Any nonzero sample sends the whole capture, leading zeros included.
 
+### Calls and voice processing
+
+While another process runs voice processing on the built-in mic (a FaceTime or Zoom
+call), macOS exposes that mic to every other app as a raw array of three discrete
+channels (layout tag `0x0093xxxx`), about 50 dB quieter
+([Mozilla bug 1896938](https://bugzilla.mozilla.org/show_bug.cgi?id=1896938), comments 22, 62
+and 72). `AVAudioConverter`’s implicit mix to mono keeps only the left channel of stereo
+and turns discrete or surround layouts into an all-zero matrix, with no error. So
+`CaptureConverter` reads channel 0 of every multi-channel input.
+
+`CapturePlan` picks the capture mode from the plain `InputShape`. The built-in default
+input with more than one discrete channel means a call: the capture enables voice
+processing on a new engine (bypass off, AGC on, minimal ducking of other audio) and
+connects the main mixer to the output, since voice processing yields zeros without a
+running output path ([quill](https://github.com/digimata/quill/blob/8ab6ebb6/Sources/quill/Audio/MicRecorder.swift)).
+This restores the normal level, as in
+[TypeWhisper #755](https://github.com/TypeWhisper/typewhisper-mac/pull/755). The audio unit then reports
+the default output on element 0, so the device check reads element 1. A voice-processing
+engine is never reused, and every stale engine is released at stop: a retained
+voice-processing unit keeps the mic in quiet mode for everyone. Our own voice processing can also change
+the call’s outgoing mic ([macparakeet notes](https://github.com/moona3k/macparakeet/blob/main/docs/research/vpio-process-tap-conflict.md)),
+so it only runs while the key is held.
+
+If enabling or starting voice processing fails, or its first window is exact zeros, the
+hold switches once to `plain_fallback`: channel 0 with a fixed 40 dB gain in float
+before the Int16 conversion. Request normalization alone (at most 40 dB on Int16) can’t
+recover −72 dBFS. The gain applies only in this case, so room noise elsewhere is never
+boosted more than before. An all-zero hold with a call shape fails with a message that
+names the call.
+
 ## Server contract
 
 The client uses an ephemeral `URLSession` with system trust. `Info.plist` enables
@@ -167,6 +197,8 @@ For location, retention and deletion see [Local dictation log](../README.md#loca
   request’s boost; levels and saved WAVs are raw. `capture_reason` says why that device
   was chosen, `output_device_name` is the default output at key-down, `engine` is `reused`
   or why a new one was built, and `recovered: digital_silence` marks a rebuild mid-hold.
+  `channels` and `layout_tag` give the plain input format; `capture_mode` is `plain`,
+  `voice_processing` or `plain_fallback` (see [Calls and voice processing](#calls-and-voice-processing)).
 - `server.host_port` omits credentials and paths. `ready_at_key_down` reflects the
   `/start` reply. If `start_reply_received` is false, readiness is unknown.
   `warm_up_seconds` measures the wait for final readiness, not server inference.
