@@ -29,6 +29,7 @@ struct HoldRecord: Encodable, Sendable {
         var captureStartError: String?
         var captureReason: String?
         var outputDeviceName: String?
+        var outputDuck: String?
         var engine: String?
         var recovered: String?
         var channels: UInt32?
@@ -86,8 +87,8 @@ struct HoldRecord: Encodable, Sendable {
 @MainActor
 public final class HoldTrace {
     public struct Device: Sendable {
-        let name: String?
-        let uid: String?
+        public let name: String?
+        public let uid: String?
 
         public init(name: String?, uid: String?) {
             self.name = name
@@ -145,12 +146,16 @@ public final class HoldTrace {
 
     public func recovered(_ reason: EngineFreshness.Reason) { record.input.recovered = reason.rawValue }
 
-    /// The input shape before any voice processing, and the mode the capture runs in.
+    /// The input shape at key-down, and the mode the capture runs in.
     public func captured(_ shape: InputShape, mode: CaptureMode) {
         record.input.channels = shape.channels
         record.input.layoutTag = shape.layoutLabel
         record.input.captureMode = mode.rawValue
     }
+
+    /// Key-down decision, then replaced by the restore result at hold end.
+    public func output(_ duck: OutputDuck) { record.input.outputDuck = duck.label }
+    public func output(_ restore: OutputRestore) { record.input.outputDuck = restore.label }
 
     func appliedGain(_ db: Double) { record.input.gainDb = db }
 

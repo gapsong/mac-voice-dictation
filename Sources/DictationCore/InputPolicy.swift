@@ -42,14 +42,6 @@ public enum InputPolicy: Equatable, Sendable {
         case systemDefault = "system_default"
         case bluetoothAvoided = "bluetooth_avoided"
         case onlyBluetooth = "only_bluetooth"
-
-        /// Voice processing follows the system default, so it needs to know.
-        public var isSystemDefault: Bool {
-            switch self {
-            case .systemDefault, .onlyBluetooth: return true
-            case .bluetoothAvoided: return false
-            }
-        }
     }
 
     public enum Choice: Equatable, Sendable {
@@ -65,12 +57,6 @@ public enum InputPolicy: Equatable, Sendable {
         public func transport(in inputs: [InputDevice]) -> InputDevice.Transport? {
             guard case .device(let id, _) = self else { return nil }
             return inputs.first { $0.id == id }?.transport ?? .other
-        }
-
-        /// The capture mode's view of this choice. `nil` when no device is available.
-        public func route(in inputs: [InputDevice]) -> CaptureRoute? {
-            guard case .device(_, let reason) = self, let transport = transport(in: inputs) else { return nil }
-            return CaptureRoute(transport: transport, isSystemDefault: reason.isSystemDefault)
         }
     }
 

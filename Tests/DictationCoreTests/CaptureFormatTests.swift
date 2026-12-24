@@ -75,16 +75,16 @@ struct CaptureFormatTests {
         (.layout(discrete3), .all, 0.5, 0, 16_200...16_500),       // the call shape
         (.layout(discrete3), .only(0), 0.5, 0, 16_200...16_500),
         (.layout(discrete3), .only(2), 0.5, 0, 0...0),             // channel 0 only, by design
-        (.layout(discrete9), .all, 0.5, 0, 16_200...16_500),       // own voice processing
+        (.layout(discrete9), .all, 0.5, 0, 16_200...16_500),
         (.layout(discrete2), .all, 0.5, 0, 16_200...16_500),
         (.layout(unknown3), .all, 0.5, 0, 16_200...16_500),
         (.layout(discrete3), .all, 0.000_25, 0, 7...9),             // the quiet call array
-        (.layout(discrete3), .all, 0.000_25, CapturePlan.fallbackGainDb, 810...830),
-        (.layout(discrete3), .all, 0, CapturePlan.fallbackGainDb, 0...0), // gain never invents signal
+        (.layout(discrete3), .all, 0.000_25, CapturePlan.callBoostGainDb, 810...830),
+        (.layout(discrete3), .all, 0, CapturePlan.callBoostGainDb, 0...0), // gain never invents signal
         (.standard(rate: 48_000, channels: 1), .all, 0.5, 0, 16_200...16_500),
         (.standard(rate: 44_100, channels: 1), .all, 0.5, 0, 16_200...16_500),
         (.standard(rate: 16_000, channels: 1), .all, 0.5, 0, 16_350...16_400),
-        (.standard(rate: 48_000, channels: 1), .all, 0.5, CapturePlan.fallbackGainDb, 32_767...32_768), // clipped
+        (.standard(rate: 48_000, channels: 1), .all, 0.5, CapturePlan.callBoostGainDb, 32_767...32_768), // clipped
         // Stereo: the implicit mix already kept only the left channel; channel 0 keeps that.
         (.standard(rate: 48_000, channels: 2), .all, 0.5, 0, 16_200...16_500),
         (.standard(rate: 48_000, channels: 2), .only(0), 0.5, 0, 16_200...16_500),
@@ -126,64 +126,45 @@ struct CaptureFormatTests {
 
     typealias Mode = CaptureMode
     typealias Exposure = InputShape.Exposure
-    private static let gain = CapturePlan.fallbackGainDb
+    private static let gain = CapturePlan.callBoostGainDb
 
-    /// Columns: transport, channels, layout tag, system default, attempt -> exposure, mode, float gain.
-    private static let plans: [(InputDevice.Transport, UInt32, AudioChannelLayoutTag?, Bool, CaptureAttempt,
-                                Exposure, Mode, Double)] = [
-        (.builtIn, 3, discrete3, true, .first, .sharedWithCall, .voiceProcessing, 0), // FaceTime holds VP
-        (.builtIn, 3, discrete3, true, .voiceProcessingFailed, .sharedWithCall, .plainFallback, gain),
-        (.builtIn, 3, discrete3, true, .silenceRebuild, .sharedWithCall, .plainFallback, gain), // VP gave zeros
-        (.builtIn, 9, discrete9, true, .first, .sharedWithCall, .voiceProcessing, 0),
-        (.builtIn, 2, discrete2, true, .first, .sharedWithCall, .voiceProcessing, 0),
-        (.builtIn, 1, nil, true, .first, .normal, .plain, 0),                       // after the call
-        (.builtIn, 1, nil, true, .silenceRebuild, .normal, .plain, 0),
-        (.builtIn, 1, nil, true, .voiceProcessingFailed, .normal, .plain, 0),
-        (.builtIn, 1, discrete1, true, .first, .normal, .plain, 0),
-        (.builtIn, 0, nil, true, .first, .normal, .plain, 0),                       // no channels
-        (.builtIn, 0, discrete3, true, .first, .normal, .plain, 0),
-        (.builtIn, 3, unknown3, true, .first, .normal, .plain, 0),                  // not the call signature
-        (.builtIn, 3, nil, true, .first, .normal, .plain, 0),
-        (.builtIn, 2, stereo, true, .first, .normal, .plain, 0),
-        (.builtIn, 3, discrete3, false, .first, .sharedWithCall, .plain, 0),        // VP follows the default only
-        (.builtIn, 3, discrete3, false, .silenceRebuild, .sharedWithCall, .plain, 0),
-        (.bluetooth, 1, nil, true, .first, .normal, .plain, 0),
-        (.bluetooth, 3, discrete3, true, .first, .normal, .plain, 0),
-        (.usb, 2, nil, true, .first, .normal, .plain, 0),
-        (.usb, 3, discrete3, true, .first, .normal, .plain, 0),                     // multi-input interface
-        (.usb, 3, discrete3, true, .silenceRebuild, .normal, .plain, 0),
-        (.wired, 3, discrete3, true, .first, .normal, .plain, 0),
-        (.other, 3, discrete3, true, .first, .normal, .plain, 0),                   // aggregate or virtual
+    /// Columns: transport, channels, layout tag -> exposure, mode, float gain.
+    private static let plans: [(InputDevice.Transport, UInt32, AudioChannelLayoutTag?, Exposure, Mode, Double)] = [
+        (.builtIn, 3, discrete3, .sharedWithCall, .callBoost, gain),  // FaceTime: boost at the first attempt
+        (.builtIn, 9, discrete9, .sharedWithCall, .callBoost, gain),
+        (.builtIn, 2, discrete2, .sharedWithCall, .callBoost, gain),
+        (.builtIn, 1, nil, .normal, .plain, 0),                        // after the call
+        (.builtIn, 1, discrete1, .normal, .plain, 0),
+        (.builtIn, 0, nil, .normal, .plain, 0),                        // no channels
+        (.builtIn, 0, discrete3, .normal, .plain, 0),
+        (.builtIn, 3, unknown3, .normal, .plain, 0),                   // not the call signature
+        (.builtIn, 3, nil, .normal, .plain, 0),
+        (.builtIn, 2, stereo, .normal, .plain, 0),
+        (.bluetooth, 1, nil, .normal, .plain, 0),
+        (.bluetooth, 3, discrete3, .normal, .plain, 0),
+        (.usb, 2, nil, .normal, .plain, 0),
+        (.usb, 3, discrete3, .normal, .plain, 0),                      // multi-input interface
+        (.wired, 3, discrete3, .normal, .plain, 0),
+        (.other, 3, discrete3, .normal, .plain, 0),                    // aggregate or virtual
     ]
 
     @Test(arguments: plans)
-    func plan(transport: InputDevice.Transport, channels: UInt32, tag: AudioChannelLayoutTag?, isDefault: Bool,
-              attempt: CaptureAttempt, exposure: Exposure, mode: Mode, gainDb: Double) {
-        let shape = InputShape(channels: channels, layoutTag: tag, transport: transport, isSystemDefault: isDefault)
+    func plan(transport: InputDevice.Transport, channels: UInt32, tag: AudioChannelLayoutTag?,
+              exposure: Exposure, mode: Mode, gainDb: Double) {
+        let shape = InputShape(channels: channels, layoutTag: tag, transport: transport)
         #expect(shape.exposure == exposure)
-        #expect(CapturePlan.resolve(shape, attempt: attempt) == CapturePlan(mode: mode, gainDb: gainDb))
+        #expect(CapturePlan.resolve(shape) == CapturePlan(mode: mode, gainDb: gainDb))
     }
 
-    @Test(arguments: [
-        (Mode.plain, UInt32(0), nil as CaptureAttempt?), (.plainFallback, 0, nil),
-        (.voiceProcessing, 1, .voiceProcessingFailed), // VPIO reports the default output on element 0
-    ])
-    func mode(mode: Mode, element: UInt32, retry: CaptureAttempt?) {
-        #expect(mode.deviceElement == element)
-        #expect(mode.retryAfterFailure == retry)
-    }
-
-    @Test(arguments: [
-        (Mode.plain, "plain"), (.voiceProcessing, "voice_processing"), (.plainFallback, "plain_fallback"),
-    ])
+    @Test(arguments: [(Mode.plain, "plain"), (.callBoost, "call_boost")])
     func modeLabel(mode: Mode, label: String) {
         #expect(mode.rawValue == label)
     }
 
     @Test(arguments: [
-        (InputShape(channels: 3, layoutTag: discrete3, transport: .builtIn, isSystemDefault: true), "0x00930003"),
-        (InputShape(channels: 1, layoutTag: nil, transport: .builtIn, isSystemDefault: true), nil),
-        (InputShape(channels: 3, layoutTag: unknown3, transport: .usb, isSystemDefault: false), "0xffff0003"),
+        (InputShape(channels: 3, layoutTag: discrete3, transport: .builtIn), "0x00930003"),
+        (InputShape(channels: 1, layoutTag: nil, transport: .builtIn), nil),
+        (InputShape(channels: 3, layoutTag: unknown3, transport: .usb), "0xffff0003"),
     ])
     func layoutLabel(shape: InputShape, label: String?) {
         #expect(shape.layoutLabel == label)

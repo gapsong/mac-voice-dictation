@@ -18,7 +18,6 @@ final class AudioCapture {
         case devicePropertyFailed(OSStatus)
         case deviceMismatch
         case converterUnavailable
-        case voiceProcessingUnavailable(String)
         case engineStartFailed(String)
     }
 
@@ -26,9 +25,11 @@ final class AudioCapture {
     private let watch = EngineWatch()
     private var recording: CaptureBuffers?
     private weak var trace: HoldTrace?
-    private var route = CaptureRoute(transport: .other, isSystemDefault: false)
+    private var transport = InputDevice.Transport.other
     private let log = Logger(subsystem: "com.firstmate.VoiceDictation", category: "Audio")
     var isRecording: Bool { recording != nil }
+    /// What the running capture's input shape says; `.normal` when idle.
+    var exposure: InputShape.Exposure { recording?.exposure ?? .normal }
 
     static func defaultDeviceID(_ selector: AudioObjectPropertySelector = kAudioHardwarePropertyDefaultInputDevice)
         -> AudioDeviceID? {
@@ -93,8 +94,7 @@ final class AudioCapture {
         return .init(name: string(kAudioObjectPropertyName), uid: string(kAudioDevicePropertyDeviceUID))
     }
 
-    /// `element` 1 is the input side: a voice-processing unit reports the default output on 0.
-    private static func currentDevice(_ input: AVAudioInputNode, element: UInt32 = 0,
+    private static func currentDevice(_ input: AVAudioInputNode,
                                       bindTo device: AudioDeviceID? = nil) throws -> AudioDeviceID {
         guard let unit = input.audioUnit else { throw CaptureError.inputUnavailable }
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
@@ -105,30 +105,29 @@ final class AudioCapture {
         }
         var actual = AudioDeviceID(kAudioObjectUnknown)
         let status = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
-                                          kAudioUnitScope_Global, element, &actual, &size)
+                                          kAudioUnitScope_Global, 0, &actual, &size)
         guard status == noErr else { throw CaptureError.devicePropertyFailed(status) }
         return actual
     }
 
     /// The trace and the engine use the same key-down choice of capture device.
     /// `silence` starts the in-hold guard for that device's transport.
-    @MainActor func start(deviceID: AudioDeviceID?, route: CaptureRoute, silence: DigitalSilence,
+    @MainActor func start(deviceID: AudioDeviceID?, transport: InputDevice.Transport, silence: DigitalSilence,
                           trace: HoldTrace?) throws {
         let freshness = watch.freshness
         let binding = CaptureBinding.resolve(engine: freshness, device: deviceID)
         trace?.engine(binding.engineLabel(freshness))
         self.trace = trace
-        self.route = route
+        self.transport = transport
         do {
-            try start(binding, attempt: .first, trace: trace, silence: silence)
+            try start(binding, trace: trace, silence: silence)
         } catch CaptureError.engineStartFailed(let message) {
             guard let retry = binding.retryAfterStartFailure else { throw CaptureError.engineStartFailed(message) }
-            try start(retry, attempt: .first, trace: trace, silence: silence)
+            try start(retry, trace: trace, silence: silence)
         }
     }
 
-    @MainActor private func start(_ binding: CaptureBinding, attempt: CaptureAttempt, trace: HoldTrace?,
-                                  silence: DigitalSilence) throws {
+    @MainActor private func start(_ binding: CaptureBinding, trace: HoldTrace?, silence: DigitalSilence) throws {
         let engine: AVAudioEngine, id: AudioDeviceID
         switch binding {
         case .unavailable: throw CaptureError.inputUnavailable
@@ -147,23 +146,17 @@ final class AudioCapture {
             watch.observe(.startFailed, from: engine)
             throw error
         }
-        let plan = CapturePlan.resolve(shape, attempt: attempt)
-        if let fresh = binding.hosting(plan.mode) {
-            return try start(fresh, attempt: attempt, trace: trace, silence: silence)
-        }
-        watch.observe(.mode(plan.mode), from: engine)
+        let plan = CapturePlan.resolve(shape)
         trace?.captured(shape, mode: plan.mode)
         do {
             recording = try begin(engine, id: id, plan: plan, exposure: shape.exposure, trace: trace, silence: silence)
         } catch {
             watch.observe(.startFailed, from: engine)
-            guard let retry = plan.mode.retryAfterFailure else { throw error }
-            log.error("Voice processing capture failed, using plain input: \(String(describing: error), privacy: .public)")
-            try start(.recreate(id), attempt: retry, trace: trace, silence: silence)
+            throw error
         }
     }
 
-    /// Binds the input unit to the chosen device and reads its plain shape.
+    /// Binds the input unit to the chosen device and reads its shape.
     @MainActor private func bind(_ input: AVAudioInputNode, to id: AudioDeviceID,
                                  trace: HoldTrace?) throws -> InputShape {
         let bound = try Self.currentDevice(input, bindTo: id)
@@ -171,14 +164,14 @@ final class AudioCapture {
             trace?.capturedBy { Self.device(bound) }
             throw CaptureError.deviceMismatch
         }
-        return InputShape(format: input.inputFormat(forBus: 0), route: route)
+        return InputShape(format: input.inputFormat(forBus: 0), transport: transport)
     }
 
     @MainActor private func begin(_ engine: AVAudioEngine, id: AudioDeviceID, plan: CapturePlan,
                                   exposure: InputShape.Exposure, trace: HoldTrace?,
                                   silence: DigitalSilence) throws -> CaptureBuffers {
         let input = engine.inputNode
-        let inputFormat = try format(of: engine, for: plan.mode)
+        let inputFormat = input.inputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw CaptureError.inputUnavailable
         }
@@ -196,7 +189,7 @@ final class AudioCapture {
         engine.prepare()
         do {
             try engine.start()
-            let actual = try Self.currentDevice(input, element: plan.mode.deviceElement)
+            let actual = try Self.currentDevice(input)
             trace?.capturedBy { Self.device(actual) }
             guard actual == id else { throw CaptureError.deviceMismatch }
         } catch {
@@ -206,32 +199,6 @@ final class AudioCapture {
             throw CaptureError.engineStartFailed(error.localizedDescription)
         }
         return buffers
-    }
-
-    /// The tap format for this mode. Voice processing needs a running output path, or it
-    /// delivers zeros; the mixer has no sources, so nothing is played.
-    @MainActor private func format(of engine: AVAudioEngine, for mode: CaptureMode) throws -> AVAudioFormat {
-        let input = engine.inputNode
-        switch mode {
-        case .plain, .plainFallback:
-            return input.inputFormat(forBus: 0)
-        case .voiceProcessing:
-            do {
-                try input.setVoiceProcessingEnabled(true)
-            } catch {
-                log.error("Enabling voice processing failed: \(String(describing: error), privacy: .public)")
-                throw CaptureError.voiceProcessingUnavailable(String(describing: error))
-            }
-            input.isVoiceProcessingBypassed = false
-            input.isVoiceProcessingAGCEnabled = true
-            input.isVoiceProcessingInputMuted = false
-            if #available(macOS 14.0, *) {
-                input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false,
-                                                                            duckingLevel: .min)
-            }
-            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
-            return input.outputFormat(forBus: 0)
-        }
     }
 
     /// Tap thread. Engine events update freshness; a silent first window rebuilds once.
@@ -251,7 +218,7 @@ final class AudioCapture {
     @MainActor private func rebuild(after engine: AVAudioEngine) {
         guard let silent = recording, silent.engine === engine, let id = last?.id else { return }
         do {
-            try start(.recreate(id), attempt: .silenceRebuild, trace: trace, silence: silent.silence.resolve(.restarted))
+            try start(.recreate(id), trace: trace, silence: silent.silence.resolve(.restarted))
             _ = silent.finish()
             trace?.recovered(.digitalSilence)
         } catch {
@@ -261,8 +228,7 @@ final class AudioCapture {
 
     func snapshot() -> [Int16] { recording?.snapshot() ?? [] }
 
-    /// A stale engine is never reused, so it is released here: a retained voice-processing
-    /// unit would keep the built-in mic in its quiet call mode.
+    /// A stale engine is never reused, so it is released here.
     func stop() -> (samples: [Int16], engineStopped: Bool, configurationChanged: Bool,
                     exposure: InputShape.Exposure) {
         trace = nil
