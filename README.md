@@ -179,7 +179,7 @@ This leaves existing files in place. To delete them, quit the app, move the enti
 - **No speech detected:** turn on the [local log](#local-dictation-log) if it is off and dictate again.
   Then check it for low input levels, an empty reply or a filter match.
   If the input was silent, check which microphone is selected.
-- **Dictating during FaceTime/Zoom calls:** while a call uses the built-in mic, macOS gives other apps only a much quieter copy of it. The app then turns on voice processing for its own recording, so dictation keeps working. While you hold the key, the call’s audio may duck slightly. If a hold still records only silence, the app says the call is using the microphone: try again or pick another mic.
+- **Dictating during FaceTime/Zoom calls:** while a call uses the built-in mic, macOS gives other apps only a much quieter copy of it. The app boosts that copy, so recording starts immediately. While you hold the key during a call, playback is lowered to 30 % and restored on release (unless you changed the volume meanwhile). If a hold still records only silence, the app says the call is using the microphone: try again or pick another mic.
 - **Bluetooth headset:** the app records from another microphone and leaves the system input alone. To use the headset mic, uncheck **Avoid Bluetooth microphones**.
 - **Quiet external mic:** the app boosts quiet audio, but raising **Input volume** in **System Settings → Sound → Input** can still help.
 - **Wrong language:** switch **Language** from **Auto-detect** (the default) to German or English.

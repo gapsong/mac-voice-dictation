@@ -55,24 +55,20 @@ public enum ChannelPick: Equatable, Sendable {
     }
 }
 
-/// The input as `AVAudioEngine` offers it at key-down, before any voice processing.
+/// The input as `AVAudioEngine` offers it at key-down.
 public struct InputShape: Equatable, Sendable {
     public let channels: UInt32
     public let layoutTag: AudioChannelLayoutTag?
     public let transport: InputDevice.Transport
-    public let isSystemDefault: Bool
 
-    public init(channels: UInt32, layoutTag: AudioChannelLayoutTag?, transport: InputDevice.Transport,
-                isSystemDefault: Bool) {
+    public init(channels: UInt32, layoutTag: AudioChannelLayoutTag?, transport: InputDevice.Transport) {
         self.channels = channels
         self.layoutTag = layoutTag
         self.transport = transport
-        self.isSystemDefault = isSystemDefault
     }
 
-    public init(format: AVAudioFormat, route: CaptureRoute) {
-        self.init(channels: format.channelCount, layoutTag: format.channelLayout?.layoutTag,
-                  transport: route.transport, isSystemDefault: route.isSystemDefault)
+    public init(format: AVAudioFormat, transport: InputDevice.Transport) {
+        self.init(channels: format.channelCount, layoutTag: format.channelLayout?.layoutTag, transport: transport)
     }
 
     public enum Exposure: Equatable, Sendable {
@@ -103,47 +99,10 @@ public struct InputShape: Equatable, Sendable {
     public var layoutLabel: String? { layoutTag.map { String(format: "0x%08x", $0) } }
 }
 
-/// What the capture device is to the policy: its transport and whether it is the default.
-public struct CaptureRoute: Equatable, Sendable {
-    public let transport: InputDevice.Transport
-    public let isSystemDefault: Bool
-
-    public init(transport: InputDevice.Transport, isSystemDefault: Bool) {
-        self.transport = transport
-        self.isSystemDefault = isSystemDefault
-    }
-}
-
 public enum CaptureMode: String, Equatable, Sendable {
     case plain
-    /// Our own voice processing on a fresh engine: bypass off and AGC on restore the level.
-    case voiceProcessing = "voice_processing"
-    /// Plain channel 0 with a fixed float gain, after voice processing failed during a call.
-    case plainFallback = "plain_fallback"
-
-    /// The AUHAL element whose `CurrentDevice` is the bound input. With voice processing,
-    /// element 0 reports the default output device instead.
-    public var deviceElement: UInt32 {
-        switch self {
-        case .voiceProcessing: return 1
-        case .plain, .plainFallback: return 0
-        }
-    }
-
-    /// A failed voice-processing start gets one plain attempt on a new engine, never a loop.
-    public var retryAfterFailure: CaptureAttempt? {
-        switch self {
-        case .voiceProcessing: return .voiceProcessingFailed
-        case .plain, .plainFallback: return nil
-        }
-    }
-}
-
-public enum CaptureAttempt: Equatable, Sendable {
-    case first
-    case voiceProcessingFailed
-    /// The once-per-hold rebuild after a first window of exact zeros.
-    case silenceRebuild
+    /// Plain channel 0 with a fixed float gain, for the quiet array a call leaves us.
+    case callBoost = "call_boost"
 }
 
 public struct CapturePlan: Equatable, Sendable {
@@ -154,26 +113,25 @@ public struct CapturePlan: Equatable, Sendable {
     /// The quiet raw array sits about 50 dB below the normal level (-72 vs -23 dBFS RMS).
     /// 40 dB brings it back near the normal range without clipping loud speech; request
     /// normalization does the rest, as for any capture.
-    public static let fallbackGainDb = 40.0
+    public static let callBoostGainDb = 40.0
 
     public init(mode: CaptureMode, gainDb: Double) {
         self.mode = mode
         self.gainDb = gainDb
     }
 
-    /// Voice processing follows the system default input, so it is used only there.
-    public static func resolve(_ shape: InputShape, attempt: CaptureAttempt) -> Self {
-        switch (shape.exposure, shape.isSystemDefault, attempt) {
-        case (.sharedWithCall, true, .first): return .init(mode: .voiceProcessing, gainDb: 0)
-        case (.sharedWithCall, true, .voiceProcessingFailed), (.sharedWithCall, true, .silenceRebuild):
-            return .init(mode: .plainFallback, gainDb: fallbackGainDb)
-        case (.sharedWithCall, false, _), (.normal, _, _): return .init(mode: .plain, gainDb: 0)
+    /// A call shape records at once with the boost; our own voice processing never
+    /// started during a call (avfaudio -10875) and cost a second of speech.
+    public static func resolve(_ shape: InputShape) -> Self {
+        switch shape.exposure {
+        case .sharedWithCall: return .init(mode: .callBoost, gainDb: callBoostGainDb)
+        case .normal: return .init(mode: .plain, gainDb: 0)
         }
     }
 }
 
 /// Converts tap buffers to the 16 kHz mono Int16 PCM the server expects. The converter
-/// produces float, so a fallback gain is applied before quantization.
+/// produces float, so the call boost is applied before quantization.
 public final class CaptureConverter {
     public static let outputFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: Double(WavEncoder.defaultSampleRate),

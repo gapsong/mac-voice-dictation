@@ -81,8 +81,10 @@ import Testing
         hold.chose(.device(2, .bluetoothAvoided))
         hold.engine("output_route_changed")
         hold.recovered(.digitalSilence)
-        hold.captured(.init(channels: 3, layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 3, transport: .builtIn,
-                            isSystemDefault: true), mode: .plainFallback)
+        hold.captured(.init(channels: 3, layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 3, transport: .builtIn),
+                      mode: .callBoost)
+        hold.output(OutputDuck.duck(from: 0.8, to: 0.24))
+        hold.output(OutputRestore.keepUserChange)
         hold.appliedGain(0)
         let pcm = [Int16](repeating: 0, count: 32000)
         hold.status(.recording)
@@ -134,7 +136,8 @@ import Testing
         #expect(input["recovered"] as? String == "digital_silence")
         #expect(input["channels"] as? Int == 3)
         #expect(input["layout_tag"] as? String == "0x00930003")
-        #expect(input["capture_mode"] as? String == "plain_fallback")
+        #expect(input["capture_mode"] as? String == "call_boost")
+        #expect(input["output_duck"] as? String == "kept_user_change")
         #expect(input["gain_db"] as? Double == 0)
         #expect(input["configuration_changed"] as? Bool == true)
         #expect(input["peak_dbfs"] as? Double == -120)

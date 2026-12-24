@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installEditMenu()
 
         controller = DictationController(store: store, config: config, holdLog: holdLog)
+        controller.restoreOutputAfterLaunch()
 
         hotkeyMonitor = HotkeyMonitor(hotkeys: controller.config.hotkeys)
         hotkeyMonitor.onPressStart = { [weak self] key, start in

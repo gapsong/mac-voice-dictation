@@ -17,6 +17,7 @@ final class DictationController {
     let holdLog: HoldLog
     private var holds = HoldState()
     private let audio = AudioCapture()
+    private let ducker = OutputDucker(control: CoreAudioOutputVolume(), store: UserDefaultsDuckMarkerStore())
     private var client: WhisperClient?
 
     /// Fan-out of status changes to every UI surface that reflects it: the
@@ -78,16 +79,16 @@ final class DictationController {
             let inputs = AudioCapture.inputDevices()
             let choice = config.inputPolicy.resolve(defaultID: defaultID, inputs: inputs)
             pressed?.chose(choice)
-            let route = choice.route(in: inputs) ?? CaptureRoute(transport: .other, isSystemDefault: false)
-            let silence = DigitalSilence.start(for: route.transport)
-            startCapture(deviceID: choice.id, route: route, silence: silence, client: client, pressed: pressed)
+            let transport = choice.transport(in: inputs) ?? .other
+            let silence = DigitalSilence.start(for: transport)
+            startCapture(deviceID: choice.id, transport: transport, silence: silence, client: client, pressed: pressed)
         }
     }
 
-    private func startCapture(deviceID: UInt32?, route: CaptureRoute, silence: DigitalSilence,
+    private func startCapture(deviceID: UInt32?, transport: InputDevice.Transport, silence: DigitalSilence,
                               client: WhisperClient, pressed: HoldTrace?) {
         do {
-            try audio.start(deviceID: deviceID, route: route, silence: silence, trace: pressed)
+            try audio.start(deviceID: deviceID, transport: transport, silence: silence, trace: pressed)
         } catch {
             pressed?.captureFailed(String(describing: error))
             status = .error("Mic unavailable")
@@ -96,6 +97,8 @@ final class DictationController {
         }
         holds.started(client: client)
         status = .recording
+        // After the status: lowering the call's playback must not delay "Recording...".
+        pressed?.output(ducker.begin(exposure: audio.exposure))
 
         // Observe the existing key-down request; never wait for it on release.
         Task { [client, weak pressed] in
@@ -124,6 +127,7 @@ final class DictationController {
         let currentPreview = preview
         preview = nil
         let (samples, stopped, changed, exposure) = audio.stop()
+        if let restore = ducker.end() { holds.pressed?.output(restore) }
         let release = holds.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
                                     engineStopped: stopped, configurationChanged: changed, exposure: exposure)
         switch release {
@@ -174,6 +178,12 @@ final class DictationController {
         transcribeTask?.cancel()
         endRecording(committed: false, reason: "app_exit")
         finishProcessing()
+    }
+
+    /// A duck marker from a crash mid-hold: restore the volume unless the user changed it.
+    func restoreOutputAfterLaunch() {
+        guard let restore = ducker.restoreAfterLaunch() else { return }
+        log.notice("Output volume after an interrupted hold: \(restore.label, privacy: .public)")
     }
 
     // MARK: - Health check
