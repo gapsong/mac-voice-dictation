@@ -46,7 +46,7 @@ import Foundation
         let wav = Data([0x52, 0x49, 0x46, 0x46]) // "RIFF"
         let request = WhisperRequestFactory.transcribeRequest(
             baseURL: baseURL,
-            wavData: wav,
+            body: .mono(wav),
             language: .de
         )
 
@@ -61,7 +61,7 @@ import Foundation
         func budget(_ seconds: Int) -> TimeInterval {
             let wav = Data(count: 44 + seconds * 16_000 * 2)
             return WhisperRequestFactory.transcribeRequest(
-                baseURL: baseURL, wavData: wav, language: .auto
+                baseURL: baseURL, body: .mono(wav), language: .auto
             ).timeoutInterval
         }
         #expect(budget(30) == 30)
@@ -73,7 +73,7 @@ import Foundation
         for language in WhisperLanguage.allCases {
             let request = WhisperRequestFactory.transcribeRequest(
                 baseURL: baseURL,
-                wavData: Data(),
+                body: .mono(Data()),
                 language: language
             )
             #expect(request.value(forHTTPHeaderField: "X-Language") == language.rawValue)

@@ -1,5 +1,6 @@
 import AppKit
 import DictationCore
+import os
 
 /// The single set of user-facing settings mutations, shared by every UI surface
 /// (the menu-bar menu and the status/settings window) so the two never drift or
@@ -10,6 +11,7 @@ final class DictationActions {
 
     let controller: DictationController
     private let hotkeyMonitor: HotkeyMonitor
+    private let log = Logger(subsystem: "com.firstmate.VoiceDictation", category: "Settings")
 
     init(controller: DictationController, hotkeyMonitor: HotkeyMonitor) {
         self.controller = controller
@@ -49,6 +51,19 @@ final class DictationActions {
 
     func setAvoidBluetoothMicrophones(_ enabled: Bool) {
         controller.updateConfig { $0.avoidBluetoothMicrophones = enabled }
+    }
+
+    /// Turning it on asks for "System Audio Recording" right away, not during a hold.
+    func setCancelMusic(_ enabled: Bool) {
+        controller.updateConfig { $0.cancelMusic = enabled }
+        guard enabled else { return }
+        Permissions.requestSystemAudio { [log] granted in
+            log.notice("System audio permission after request: \(granted ? "granted" : "denied", privacy: .public)")
+        }
+    }
+
+    func toggleCancelMusic() {
+        setCancelMusic(!controller.config.cancelMusic)
     }
 
     func setPreviewInterval(_ interval: PreviewInterval) {

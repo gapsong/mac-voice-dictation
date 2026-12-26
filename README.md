@@ -97,6 +97,8 @@ To update the local server, see [Server](#server).
 - **Microphone:** allow access when prompted so the app can record.
 - **Accessibility:** enable **VoiceDictation** in **System Settings → Privacy & Security → Accessibility**.
   This lets the app listen for the global hotkey and send **Cmd+V**.
+- **System Audio Recording** (only for [music removal](#music-from-the-speakers)): macOS asks when you
+  turn the option on. Change it later in **System Settings → Privacy & Security → Screen & System Audio Recording**.
 
 On first launch, both prompts appear at once. The Accessibility prompt can hide behind the
 status window. Choose **Open System Settings**, switch on **VoiceDictation** and enter your
@@ -129,6 +131,15 @@ sends up to the last 30 seconds of audio to your server, even if you later cance
 The final request uses the full recording.
 In the status window, choose a longer interval for fewer updates or turn off **Live preview**
 to send audio only on release.
+
+### Music from the speakers
+
+To dictate while music plays from the Mac’s built-in speakers, turn on **Remove Music from Speakers**
+in the menu bar or the status window (off by default, macOS 14.2 or later). While you hold the key, the app
+also records what the Mac itself plays and sends it to the server next to your voice, which subtracts it.
+This needs a server that supports it; an older server gets the normal recording again. Headphones,
+Bluetooth, AirPlay and external speakers are left alone. Live drafts still contain the music; the final
+text doesn’t.
 
 ### Local dictation log
 
@@ -164,6 +175,8 @@ This leaves existing files in place. To delete them, quit the app, move the enti
 - **What stays on disk:** your custom dictionary in `~/.config/whisper-service` and, if you turn it on,
   the [local dictation log](#local-dictation-log) (off by default, plain text transcripts and
   failed-hold audio). Turn the log off or delete it as described there.
+- **System audio** (only with **Remove Music from Speakers** on): recorded only while you hold the key,
+  sent only with that hold’s audio to the same server, never written to disk, not even in the log.
 - **Clipboard:** the app pastes through the clipboard and restores your previous content afterwards.
   A clipboard manager can still record the dictated text.
 

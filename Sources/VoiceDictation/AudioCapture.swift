@@ -182,8 +182,8 @@ final class AudioCapture {
                                      exposure: exposure) { [weak self] event in
             self?.observe(event, from: engine)
         }
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak buffers] buffer, _ in
-            buffers?.appendConverted(buffer)
+        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak buffers] buffer, when in
+            buffers?.appendConverted(buffer, at: when)
         }
 
         engine.prepare()
@@ -228,16 +228,18 @@ final class AudioCapture {
 
     func snapshot() -> [Int16] { recording?.snapshot() ?? [] }
 
-    /// A stale engine is never reused, so it is released here.
+    /// A stale engine is never reused, so it is released here. `startNanos` is the host
+    /// time of the first sample, the anchor for the echo reference.
     func stop() -> (samples: [Int16], engineStopped: Bool, configurationChanged: Bool,
-                    exposure: InputShape.Exposure) {
+                    exposure: InputShape.Exposure, startNanos: UInt64?) {
         trace = nil
-        guard let recording else { return ([], false, false, .normal) }
+        guard let recording else { return ([], false, false, .normal, nil) }
         self.recording = nil
         let result = recording.finish()
         watch.observe(.stopped, from: recording.engine)
         if !watch.freshness.retainsEngine { last = nil }
-        return (result.samples, result.engineStopped, result.configurationChanged, recording.exposure)
+        return (result.samples, result.engineStopped, result.configurationChanged, recording.exposure,
+                recording.startNanos)
     }
 }
 
@@ -312,6 +314,7 @@ private final class CaptureBuffers {
     private let converter: CaptureConverter
     private let lock = NSLock()
     private var accumulated: [Int16] = []
+    private var firstSampleNanos: UInt64?
     private var observation = CaptureObservation.bound
     private var guardState: DigitalSilence
     private var observer: NSObjectProtocol?
@@ -342,6 +345,7 @@ private final class CaptureBuffers {
     var configurationChanged: Bool { lock.withLock { observation == .changed } }
     var samples: [Int16] { lock.withLock { accumulated } }
     var silence: DigitalSilence { lock.withLock { guardState } }
+    var startNanos: UInt64? { lock.withLock { firstSampleNanos } }
 
     func snapshot() -> [Int16] {
         lock.withLock { WhisperClient.previewSnapshot(accumulated) }
@@ -355,10 +359,13 @@ private final class CaptureBuffers {
         return (samples, stoppedUnexpectedly, configurationChanged)
     }
 
-    func appendConverted(_ buffer: AVAudioPCMBuffer) {
+    func appendConverted(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime) {
         let first = lock.withLock {
             defer { observation = observation.resolve(.buffer) }
-            return observation == .bound
+            guard observation == .bound else { return false }
+            // The converter's first output starts with this buffer's first frame.
+            firstSampleNanos = time.isHostTimeValid ? AudioConvertHostTimeToNanos(time.hostTime) : nil
+            return true
         }
         if first { report(.firstBuffer) }
         guard let samples = converter.convert(buffer) else { return }

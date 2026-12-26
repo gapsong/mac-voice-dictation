@@ -9,6 +9,7 @@ public enum FinalTranscription {
         preview: LivePreviewScheduler?, samples: [Int16],
         client: WhisperClient, language: WhisperLanguage,
         trace: HoldTrace? = nil,
+        echo: EchoReferenceInput? = nil,
         encode: @escaping @Sendable ([Int16]) throws -> Data = { try WavEncoder.encode(samples: $0) },
         status: @escaping (AppStatus) -> Void,
         insert: @escaping (String) -> Void,
@@ -18,9 +19,13 @@ public enum FinalTranscription {
         status(.transcribing)
         return Task {
             do {
-                let (wav, gainDb) = try await Task.detached(priority: .userInitiated) {
+                let upload = await echo?.upload(micCount: samples.count)
+                if let upload { trace?.echoReference(upload.label) }
+                let (wav, stereo, gainDb) = try await Task.detached(priority: .userInitiated) {
                     let audio = LevelNormalizer.whisper.normalize(samples)
-                    return (try encode(audio.samples), audio.gainDb)
+                    // Channel 0 is exactly the mono request; the reference is never normalized.
+                    let stereo = try upload?.reference.map { try WavEncoder.encode(channels: [audio.samples, $0]) }
+                    return (try encode(audio.samples), stereo, audio.gainDb)
                 }.value
                 trace?.appliedGain(gainDb)
                 var warming = false
@@ -34,7 +39,8 @@ public enum FinalTranscription {
                 guard !Task.isCancelled else { return }
                 trace?.endGate(waited: warming || !ready)
                 if warming { status(.transcribing) }
-                let result = try await client.transcribe(wavData: wav, language: language, trace: trace)
+                let result = try await client.transcribe(wavData: wav, echoReference: stereo, language: language,
+                                                        trace: trace)
                 guard !Task.isCancelled else { return }
                 trace?.completed()
                 insert(result.text)

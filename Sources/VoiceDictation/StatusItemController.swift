@@ -102,6 +102,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         launch.state = controller.config.launchAtLogin ? .on : .off
         menu.addItem(launch)
 
+        let music = NSMenuItem(title: "Remove Music from Speakers", action: #selector(toggleCancelMusic), keyEquivalent: "")
+        music.target = self
+        music.state = controller.config.cancelMusic ? .on : .off
+        music.toolTip = SettingsWindowController.cancelMusicHelp
+        menu.addItem(music)
+
         menu.addItem(.separator())
 
         let quit = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -247,6 +253,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     @objc private func toggleLaunchAtLogin() {
         actions.toggleLaunchAtLogin()
+    }
+
+    @objc private func toggleCancelMusic() {
+        actions.toggleCancelMusic()
     }
 
     @objc private func openKeyboardSettings() {

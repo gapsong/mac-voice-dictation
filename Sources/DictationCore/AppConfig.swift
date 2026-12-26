@@ -139,6 +139,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var previewInterval: PreviewInterval
     /// Capture from another microphone when the system default is a Bluetooth headset.
     public var avoidBluetoothMicrophones: Bool
+    /// Record the Mac's own output during a hold so the server can subtract music
+    /// playing from the built-in speakers. Off unless the user turns it on.
+    public var cancelMusic: Bool
 
     public init(
         serverBaseURLString: String,
@@ -148,7 +151,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         keepLocalLog: Bool = SavedSettings.none.keepLocalLog,
         livePreview: Bool = true,
         previewInterval: PreviewInterval = .standard,
-        avoidBluetoothMicrophones: Bool = true
+        avoidBluetoothMicrophones: Bool = true,
+        cancelMusic: Bool = false
     ) {
         self.serverBaseURLString = serverBaseURLString
         self.language = language
@@ -158,6 +162,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.livePreview = livePreview
         self.previewInterval = previewInterval
         self.avoidBluetoothMicrophones = avoidBluetoothMicrophones
+        self.cancelMusic = cancelMusic
     }
 
     public var inputPolicy: InputPolicy { avoidBluetoothMicrophones ? .avoidBluetooth : .systemDefault }
@@ -233,7 +238,7 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case serverBaseURLString, language, hotkeys, launchAtLogin, keepLocalLog, livePreview, previewInterval
-        case avoidBluetoothMicrophones
+        case avoidBluetoothMicrophones, cancelMusic
         /// Pre-multi-hotkey key. Read-only, so a config written before this
         /// change still loads and keeps the user's chosen key.
         case hotkey
@@ -251,6 +256,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         livePreview = container.contains(.livePreview) ? try container.decode(Bool.self, forKey: .livePreview) : true
         avoidBluetoothMicrophones = container.contains(.avoidBluetoothMicrophones)
             ? try container.decode(Bool.self, forKey: .avoidBluetoothMicrophones) : true
+        // New and existing installs alike start without system audio capture.
+        cancelMusic = container.contains(.cancelMusic) ? try container.decode(Bool.self, forKey: .cancelMusic) : false
         do {
             let seconds = try container.decodeIfPresent(Double.self, forKey: .previewInterval)
             previewInterval = seconds.flatMap(PreviewInterval.init(rawValue:)) ?? .standard
@@ -280,5 +287,6 @@ public struct AppConfig: Codable, Equatable, Sendable {
         try container.encode(livePreview, forKey: .livePreview)
         try container.encode(previewInterval.rawValue, forKey: .previewInterval)
         try container.encode(avoidBluetoothMicrophones, forKey: .avoidBluetoothMicrophones)
+        try container.encode(cancelMusic, forKey: .cancelMusic)
     }
 }

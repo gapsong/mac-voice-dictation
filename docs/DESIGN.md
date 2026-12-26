@@ -139,6 +139,39 @@ a volume the user moved meanwhile is kept. A marker left by a crash gets the sam
 the next launch. A failed restore write keeps the marker for that retry. Input volume is
 never touched.
 
+### Music from the speakers
+
+With `cancelMusic` on (default off; old settings without the key load as off), every hold
+also records the Mac's own output so the server can subtract it from the microphone.
+`EchoReferencePlan` decides once, at key-down, on the recorder's own queue after "Recording…":
+setting off reads nothing (`disabled`); an output other than the built-in speakers
+(`OutputRoute` from the transport type and the `ispk`/`hdpn` data source) is
+`unsupported_output`, because headphones keep the music out of the mic and wireless or
+external outputs add delay and drift; macOS before 14.2 is `unsupported_os`; a denied
+"System Audio Recording" grant is `permission_denied`. macOS has no public permission
+check, so `Permissions` calls the private `TCCAccessPreflight`/`TCCAccessRequest` through
+`dlopen`; without them the state is unknown and the tap still starts (a denied tap delivers
+zeros). Turning the option on requests the grant, so the prompt never interrupts a hold.
+A route change mid-hold changes nothing: the tap is never started, stopped or rebuilt
+before key-up.
+
+`SystemAudioTap` creates a global stereo process tap that excludes the app itself
+(`CATapDescription(stereoGlobalTapButExcludeProcesses:)`, unmuted, private), a private
+aggregate device clocked by the default output with the tap and drift compensation,
+auto-start off so it runs even before anything plays, and an IOProc on its own queue.
+`EchoMix` averages the channels (the converter's own mix keeps only the left one) and
+`ReferenceConverter` resamples with the microphone's `CaptureConverter`. Each side keeps
+the host time of its first buffer. At key-up `EchoUpload` places the reference on the
+microphone's timeline (zeros before a late start and after an early end, lead and tail
+cut) and the final request becomes a stereo WAV: channel 0 exactly the mono request,
+channel 1 the reference, header `X-Echo-Reference: system-output`. The server searches the
+remaining acoustic delay (0 to 500 ms). Drafts stay mono. Anything missing (tap failure,
+no samples, no host time, no overlap) sends the mono request and logs why.
+
+An old server either answers 400 or averages both channels and replies without `echo`,
+which transcribes the music. `TranscribeBody.fallback` resends the mono WAV once in both
+cases and logs `server_unsupported`. The reference is never normalized, saved or logged.
+
 ## Server contract
 
 The client uses an ephemeral `URLSession` with system trust. `Info.plist` enables
@@ -148,7 +181,7 @@ The client uses an ephemeral `URLSession` with system trust. `Info.plist` enable
 | --- | --- |
 | `GET /health` | `state` is `sleeping` or `ready`. `model` and `ready` are optional. An explicit `ready` overrides `state`. |
 | `POST /start` | Requests warm-up. Same response shape as health. Failure here does not cancel recording. |
-| `POST /transcribe` | `Content-Type: audio/wav` in the capture format. `X-Language` is `auto`, `de` or `en`. The reply needs `text`; `language` and `ms` are optional. |
+| `POST /transcribe` | `Content-Type: audio/wav` in the capture format. `X-Language` is `auto`, `de` or `en`. The reply needs `text`; `language` and `ms` are optional. With [music removal](#music-from-the-speakers) the final request is stereo with `X-Echo-Reference: system-output`; the reply then adds `echo` (`applied`, `reason`, `reduction_db`, `lag_ms`). |
 | `GET /dictionary`, `PUT /dictionary` | Both return a `words` array and a `replacements` map. PUT sends the same JSON shape. A 404 suggests updating the server. Dictation works without this endpoint. |
 
 ### The warm-up race
@@ -208,14 +241,16 @@ For location, retention and deletion see [Local dictation log](../README.md#loca
   `channels` and `layout_tag` give the input format; `capture_mode` is `plain` or
   `call_boost` (see [Calls](#calls); 1.0.1 logged `voice_processing` and `plain_fallback`).
   `output_duck` is `none`, `unsupported` or `ducked` at key-down, then `restored`,
-  `kept_user_change` or `restore_failed` after the hold.
+  `kept_user_change` or `restore_failed` after the hold. `echo_reference` is the
+  [music removal](#music-from-the-speakers) outcome: an off reason, `captured`,
+  `failed:<code>` or `server_unsupported`.
 - `server.host_port` omits credentials and paths. `ready_at_key_down` reflects the
   `/start` reply. If `start_reply_received` is false, readiness is unknown.
   `warm_up_seconds` measures the wait for final readiness, not server inference.
 - `preview` counts attempts, displayed replies and busy ticks. Its maximum request
   latency excludes health probes. `last_text` is the latest draft shown.
 - `final` records WAV size, attempt count and the last attempt’s HTTP status if available.
-  `server_ms` comes from the reply. Client latency includes retries. `raw_text` is the
+  `server_ms` and `echo` (what the server did with the reference) come from the reply. Client latency includes retries. `raw_text` is the
   untrimmed reply. Check `filter_verdict`, `matched_pattern` and `error` for rejections
   or failures. `inserted` and `inserted_char_count` refer to posting the paste.
 
