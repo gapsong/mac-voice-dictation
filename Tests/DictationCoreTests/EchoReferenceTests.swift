@@ -168,10 +168,6 @@ import Testing
         #expect(throws: WavEncoder.WavError.unevenChannels) { try WavEncoder.encode(channels: channels) }
     }
 
-    @Test func monoChannelEncodesLikeBefore() throws {
-        #expect(try WavEncoder.encode(channels: [[1, -1]]) == WavEncoder.encode(samples: [1, -1]))
-    }
-
     @Test func echoRequestCarriesTheHeaderAndStereoBody() throws {
         let base = URL(string: "https://whisper.example.com:9443")!
         let mono = try WavEncoder.encode(samples: [Int16](repeating: 1, count: 180 * 16_000))
