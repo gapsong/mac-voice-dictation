@@ -53,11 +53,53 @@ public struct TranscribeResponse: Codable, Equatable, Sendable {
     public let text: String
     public let language: String?
     public let ms: Double?
+    /// Only servers that know `X-Echo-Reference` send it, and only for that request.
+    public let echo: EchoReport?
 
-    public init(text: String, language: String?, ms: Double?) {
+    public init(text: String, language: String?, ms: Double?, echo: EchoReport? = nil) {
         self.text = text
         self.language = language
         self.ms = ms
+        self.echo = echo
+    }
+
+    private enum CodingKeys: String, CodingKey { case text, language, ms, echo }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decode(String.self, forKey: .text)
+        language = try container.decodeIfPresent(String.self, forKey: .language)
+        ms = try container.decodeIfPresent(Double.self, forKey: .ms)
+        do {
+            echo = try container.decodeIfPresent(EchoReport.self, forKey: .echo)
+        } catch is DecodingError {
+            // The transcript is what matters: an unreadable report must not lose it.
+            echo = .unreadable
+        }
+    }
+}
+
+/// What the server did with the echo reference, for the hold log.
+public struct EchoReport: Codable, Equatable, Sendable {
+    public let applied: Bool
+    /// `cancelled`, `silent_reference`, `no_echo_found`, `no_gain` or `not_sent`.
+    public let reason: String
+    public let reductionDb: Double?
+    public let lagMs: Double?
+
+    public static let unreadable = EchoReport(applied: false, reason: "unreadable", reductionDb: nil, lagMs: nil)
+
+    public init(applied: Bool, reason: String, reductionDb: Double?, lagMs: Double?) {
+        self.applied = applied
+        self.reason = reason
+        self.reductionDb = reductionDb
+        self.lagMs = lagMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case applied, reason
+        case reductionDb = "reduction_db"
+        case lagMs = "lag_ms"
     }
 }
 

@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import ApplicationServices
+import DictationCore
 
 /// Thin wrappers over the two OS permissions the app needs: Microphone (audio
 /// capture) and Accessibility (the global event tap and synthetic paste).
@@ -19,6 +20,31 @@ enum Permissions {
     /// Requests microphone access; the completion is delivered on the main queue.
     static func requestMicrophone(_ completion: @escaping (Bool) -> Void) {
         AVCaptureDevice.requestAccess(for: .audio) { granted in
+            DispatchQueue.main.async { completion(granted) }
+        }
+    }
+
+    // MARK: System audio (music cancellation)
+
+    /// macOS has no public check or request for "System Audio Recording". The private TCC
+    /// calls exist on every version with process taps; without them the state is
+    /// `.unknown` and the first tap shows the system prompt instead.
+    private static let tcc = dlopen("/System/Library/PrivateFrameworks/TCC.framework/Versions/A/TCC", RTLD_NOW)
+    private static let audioCaptureService = "kTCCServiceAudioCapture" as CFString
+
+    static var systemAudio: SystemAudioPermission {
+        guard let tcc, let symbol = dlsym(tcc, "TCCAccessPreflight") else { return .unknown }
+        typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int32
+        let result = unsafeBitCast(symbol, to: Preflight.self)(audioCaptureService, nil)
+        return SystemAudioPermission(preflight: Int(result))
+    }
+
+    /// Asks when the user turns the setting on, so the prompt never appears mid-dictation.
+    /// The completion is delivered on the main queue.
+    static func requestSystemAudio(_ completion: @escaping (Bool) -> Void) {
+        guard let tcc, let symbol = dlsym(tcc, "TCCAccessRequest") else { return }
+        typealias Request = @convention(c) (CFString, CFDictionary?, @escaping @convention(block) (Bool) -> Void) -> Void
+        unsafeBitCast(symbol, to: Request.self)(audioCaptureService, nil) { granted in
             DispatchQueue.main.async { completion(granted) }
         }
     }

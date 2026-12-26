@@ -35,6 +35,8 @@ struct HoldRecord: Encodable, Sendable {
         var channels: UInt32?
         var layoutTag: String?
         var captureMode: String?
+        /// Off reason, `captured`, `failed:<code>` or `server_unsupported`.
+        var echoReference: String?
         var engineStopped = false
         var configurationChanged = false
         var sampleCount = 0
@@ -66,6 +68,7 @@ struct HoldRecord: Encodable, Sendable {
         var attempts = 0
         var httpStatus: Int?
         var serverMs: Double?
+        var echo: EchoReport?
         var clientLatencyMs: Int?
         var rawText: String?
         var filterVerdict: String?
@@ -159,6 +162,9 @@ public final class HoldTrace {
 
     func appliedGain(_ db: Double) { record.input.gainDb = db }
 
+    /// Music cancellation: the key-down plan, then what the final request carried.
+    public func echoReference(_ label: String) { record.input.echoReference = label }
+
     public func captureFailed(_ reason: String) { record.input.captureStartError = reason }
 
     public func release(committed: Bool, reason: String, samples: [Int16], endedAt: Date = Date(),
@@ -216,6 +222,7 @@ public final class HoldTrace {
     func decoded(_ response: TranscribeResponse, pattern: String?) {
         record.final.rawText = response.text
         record.final.serverMs = response.ms
+        record.final.echo = response.echo
         record.final.filterVerdict = pattern == nil ? "accepted" : "rejected"
         record.final.matchedPattern = pattern
     }

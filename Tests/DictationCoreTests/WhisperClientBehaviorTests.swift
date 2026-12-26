@@ -442,3 +442,77 @@ struct WhisperClientBehaviorTests {
         }
     }
 }
+
+/// Music cancellation end to end: the final request with the reference, and old servers.
+struct EchoServerRow: CustomTestStringConvertible, Sendable {
+    let name: String
+    let replies: [(Int, String)]
+    /// `true` for each /transcribe that carried the header and the stereo body.
+    let sent: [Bool]
+    let label: String
+    let pasted: String?
+
+    var testDescription: String { name }
+
+    static let echoReply = #"{"text":"Hallo","echo":{"applied":true,"reason":"cancelled","reduction_db":14.5,"lag_ms":42}}"#
+    static let rows: [EchoServerRow] = [
+        .init(name: "new server cancels", replies: [(200, echoReply)], sent: [true], label: "captured", pasted: "Hallo"),
+        .init(name: "old server rejects stereo (400): mono once more", replies: [(400, "{}"), (200, #"{"text":"Hallo"}"#)],
+              sent: [true, false], label: "server_unsupported", pasted: "Hallo"),
+        .init(name: "old server mixes both channels (no echo): mono once more",
+              replies: [(200, #"{"text":"la la la"}"#), (200, #"{"text":"Hallo"}"#)],
+              sent: [true, false], label: "server_unsupported", pasted: "Hallo"),
+        .init(name: "not ready retries keep the reference", replies: [(503, ""), (200, echoReply)],
+              sent: [true, true], label: "captured", pasted: "Hallo"),
+        .init(name: "400 on the mono retry too: fails, no loop", replies: [(400, "{}"), (400, "{}")],
+              sent: [true, false], label: "server_unsupported", pasted: nil),
+    ]
+}
+
+extension WhisperClientBehaviorTests {
+    // Quiet enough that the request normalization changes channel 0.
+    static let micPCM: [Int16] = [800, -800, 400, -400]
+    static let referencePCM: [Int16] = [100, 200, 300, 400]
+
+    @Test(arguments: EchoServerRow.rows)
+    @MainActor func finalWithEchoReference(row: EchoServerRow) async throws {
+        let client = makeClient([(200, Data(#"{"state":"ready"}"#.utf8))] + row.replies.map { ($0.0, Data($0.1.utf8)) })
+        let trace = HoldTrace(hotkey: "F13", baseURL: baseURL) { .init(name: nil, uid: nil) }
+        let echo = EchoReferenceInput(micStartNanos: 1_000) {
+            .captured(ReferenceTrack(samples: Self.referencePCM, startNanos: 1_000))
+        }
+        var pasted: [String] = []
+        await FinalTranscription.start(
+            preview: nil, samples: Self.micPCM, client: client, language: .de, trace: trace, echo: echo,
+            status: { _ in }, insert: { pasted.append($0) }, failure: { _ in }
+        ).value
+        let wire = LevelNormalizer.whisper.normalize(Self.micPCM).samples
+        try #require(wire != Self.micPCM, "channel 0 must be the normalized request, not the raw capture")
+        let mono = try WavEncoder.encode(samples: wire)
+        let stereo = try WavEncoder.encode(channels: [wire, Self.referencePCM])
+        let finals = StubURLProtocol.requests.filter { $0.url?.path == "/transcribe" }
+        #expect(finals.map { $0.value(forHTTPHeaderField: "X-Echo-Reference") != nil } == row.sent)
+        #expect(try finals.map { try StubURLProtocol.requestBody($0) } == row.sent.map { $0 ? stereo : mono })
+        #expect(trace.record.input.echoReference == row.label)
+        #expect(trace.record.final.attempts == row.sent.count)
+        #expect(pasted == (row.pasted.map { [$0] } ?? []))
+        let report = row.label == "captured" ? EchoReport(applied: true, reason: "cancelled", reductionDb: 14.5, lagMs: 42) : nil
+        #expect(trace.record.final.echo == report)
+    }
+
+    @Test @MainActor func echoOffSendsTheMonoRequestAndLogsWhy() async throws {
+        let client = makeClient([(200, Data(#"{"state":"ready"}"#.utf8)), (200, Data(#"{"text":"Hallo"}"#.utf8))])
+        let trace = HoldTrace(hotkey: "F13", baseURL: baseURL) { .init(name: nil, uid: nil) }
+        await FinalTranscription.start(
+            preview: nil, samples: Self.micPCM, client: client, language: .de, trace: trace,
+            echo: EchoReferenceInput(micStartNanos: 1_000) { .off(.unsupportedOutput) },
+            status: { _ in }, insert: { _ in }, failure: { Issue.record($0) }
+        ).value
+        let finals = StubURLProtocol.requests.filter { $0.url?.path == "/transcribe" }
+        try #require(finals.count == 1)
+        #expect(finals[0].value(forHTTPHeaderField: "X-Echo-Reference") == nil)
+        #expect(try StubURLProtocol.requestBody(finals[0])
+                == WavEncoder.encode(samples: LevelNormalizer.whisper.normalize(Self.micPCM).samples))
+        #expect(trace.record.input.echoReference == "unsupported_output")
+    }
+}

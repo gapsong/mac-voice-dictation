@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Builds the HTTP requests for the whisper contract. Split out from the
 /// networking so request shaping (URL, method, headers, content-type, body)
@@ -19,23 +20,29 @@ public enum WhisperRequestFactory {
         return request
     }
 
+    /// The header that marks channel 1 as the Mac's own output.
+    public static let echoReferenceHeader = "X-Echo-Reference"
+    public static let echoReferenceValue = "system-output"
+
     /// `POST /transcribe` with `Content-Type: audio/wav`, `X-Language` header,
-    /// and the WAV bytes as the body.
+    /// and the WAV bytes as the body. A body with an echo reference adds
+    /// `X-Echo-Reference: system-output`.
     public static func transcribeRequest(
         baseURL: URL,
-        wavData: Data,
+        body: TranscribeBody,
         language: WhisperLanguage
     ) -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent("transcribe"))
         request.httpMethod = "POST"
         request.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
         request.setValue(language.rawValue, forHTTPHeaderField: "X-Language")
-        // The wire format is always canonical 16 kHz mono Int16. Allow 0.25 s
-        // per audio second plus 10 s for a pending 30 s preview and transport.
-        let bytesPerSecond = Int(WavEncoder.defaultSampleRate) * MemoryLayout<Int16>.size
-        let seconds = Double(max(0, wavData.count - 44)) / Double(bytesPerSecond)
+        if body.channels > 1 { request.setValue(echoReferenceValue, forHTTPHeaderField: echoReferenceHeader) }
+        // The wire format is canonical 16 kHz Int16. Allow 0.25 s per audio
+        // second plus 10 s for a pending 30 s preview and transport.
+        let bytesPerSecond = Int(WavEncoder.defaultSampleRate) * MemoryLayout<Int16>.size * body.channels
+        let seconds = Double(max(0, body.wav.count - 44)) / Double(bytesPerSecond)
         request.timeoutInterval = max(30, 0.25 * seconds + 10)
-        request.httpBody = wavData
+        request.httpBody = body.wav
         return request
     }
 
@@ -61,6 +68,48 @@ public enum WhisperRequestFactory {
     }
 }
 
+/// The final request's audio: the microphone alone, or with the echo reference as a
+/// second channel. The mono WAV always travels along, so an old server never costs the
+/// dictation.
+public enum TranscribeBody: Equatable, Sendable {
+    case mono(Data)
+    case withEchoReference(stereo: Data, mono: Data)
+
+    public var wav: Data {
+        switch self {
+        case .mono(let wav), .withEchoReference(let wav, _): return wav
+        }
+    }
+
+    public var channels: Int {
+        switch self {
+        case .mono: return 1
+        case .withEchoReference: return 2
+        }
+    }
+
+    /// What a reply told us about the body.
+    public enum Reply: Equatable, Sendable {
+        case status(Int)
+        /// A decoded 200; `echo` is whether it carried the `echo` report.
+        case decoded(echo: Bool)
+    }
+
+    /// An old server either rejects the second channel (400) or averages both channels
+    /// and answers without `echo`, which transcribes the music. Either way the mono body
+    /// goes out once more; a mono body never falls back again.
+    public func fallback(after reply: Reply) -> Self? {
+        switch (self, reply) {
+        case (.withEchoReference(_, let mono), .status(400)), (.withEchoReference(_, let mono), .decoded(echo: false)):
+            return .mono(mono)
+        case (.withEchoReference, _), (.mono, _): return nil
+        }
+    }
+
+    /// Hold-log `echo_reference` after the fallback.
+    public static let serverUnsupportedLabel = "server_unsupported"
+}
+
 /// Async client for the whisper server.
 ///
 /// Handles the documented failure modes without ever trapping: 502 backend
@@ -72,6 +121,7 @@ public final class WhisperClient: Sendable {
     public let baseURL: URL
     private let session: URLSession
     private let ownsSession: Bool
+    private static let log = Logger(subsystem: "com.firstmate.VoiceDictation", category: "Whisper")
 
     /// - Parameters:
     ///   - baseURL: Server base, e.g. `http://127.0.0.1:9876`.
@@ -218,7 +268,7 @@ public final class WhisperClient: Sendable {
         guard let wav = try? WavEncoder.encode(samples: audio.samples), !Task.isCancelled else { return nil }
         let sent = await trace?.previewSent()
         guard !Task.isCancelled else { return nil }
-        let result = try? await transcribeOnce(wavData: wav, language: language)
+        let result = try? await transcribeOnce(.mono(wav), language: language)
         if let sent { await trace?.previewFinished(since: sent) }
         return result?.text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -226,44 +276,60 @@ public final class WhisperClient: Sendable {
     /// `POST /transcribe`. Retries a bounded number of times on a not-ready
     /// backend (HTTP 500/503) with exponential backoff, since even just after a
     /// "ready" health the very first transcribe can race the model swap-in.
+    /// With `echoReference` (stereo: microphone, system output) an old server gets
+    /// the mono `wavData` once more instead.
     public func transcribe(
         wavData: Data,
+        echoReference: Data? = nil,
         language: WhisperLanguage,
         trace: HoldTrace? = nil
     ) async throws -> TranscribeResponse {
+        var body = echoReference.map { TranscribeBody.withEchoReference(stereo: $0, mono: wavData) } ?? .mono(wavData)
         // One initial attempt plus one retry per delay. A draft calls
         // transcribeOnce directly and never consumes this budget.
         var delays = [UInt64(500_000_000), 1_000_000_000, 2_000_000_000].makeIterator()
         while true {
             do {
-                await trace?.attempt(bytes: wavData.count)
-                return try await transcribeOnce(wavData: wavData, language: language, trace: trace)
+                await trace?.attempt(bytes: body.wav.count)
+                return try await transcribeOnce(body, language: language, trace: trace)
             } catch WhisperError.notReady {
                 guard let backoff = delays.next() else { throw WhisperError.notReady }
                 try? await Task.sleep(nanoseconds: backoff)
+            } catch let unsupported as EchoReferenceUnsupported {
+                Self.log.notice("Server ignores X-Echo-Reference (\(unsupported.reply, privacy: .public)); resending mono")
+                await trace?.echoReference(TranscribeBody.serverUnsupportedLabel)
+                body = unsupported.mono
             }
         }
     }
 
+    /// Control flow inside `transcribe` only: the server can't use the reference.
+    private struct EchoReferenceUnsupported: Error {
+        let mono: TranscribeBody
+        let reply: String
+    }
+
     private func transcribeOnce(
-        wavData: Data,
+        _ body: TranscribeBody,
         language: WhisperLanguage,
         trace: HoldTrace? = nil
     ) async throws -> TranscribeResponse {
-        let request = WhisperRequestFactory.transcribeRequest(
-            baseURL: baseURL,
-            wavData: wavData,
-            language: language
-        )
+        let request = WhisperRequestFactory.transcribeRequest(baseURL: baseURL, body: body, language: language)
         let (data, response) = try await perform(request)
 
         guard let http = response as? HTTPURLResponse else {
             throw WhisperError.decoding
         }
         await trace?.received(status: http.statusCode)
+        if let mono = body.fallback(after: .status(http.statusCode)) {
+            throw EchoReferenceUnsupported(mono: mono, reply: "HTTP \(http.statusCode)")
+        }
         try Endpoint.transcription.check(http.statusCode)
 
         let decoded = try decode(TranscribeResponse.self, from: data)
+        if let mono = body.fallback(after: .decoded(echo: decoded.echo != nil)) {
+            throw EchoReferenceUnsupported(mono: mono, reply: "no echo report")
+        }
         // Silence does not come back empty. Whisper answers it with subtitle
         // boilerplate ("Untertitelung des ZDF, 2020"), which the server reports
         // as an ordinary success - so treat it as the no-speech case it is,

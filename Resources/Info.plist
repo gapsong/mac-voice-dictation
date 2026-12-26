@@ -29,6 +29,11 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>Voice Dictation records your microphone while you hold the push-to-talk hotkey, then sends that audio to the whisper server for transcription.</string>
 
+    <!-- System audio permission prompt copy (Core Audio process tap, macOS 14.2+),
+         used only when "Remove music from speakers" is on. -->
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Voice Dictation records what this Mac plays only while you hold the push-to-talk hotkey, to remove music playing on this Mac from your dictation. It goes only to your dictation server (by default the one on this Mac) and is never saved.</string>
+
     <!-- ATS: NSAllowsLocalNetworking lets the app reach the local
          whisper-service over plain HTTP on 127.0.0.1 (default server).
          Remote servers must use HTTPS with a valid certificate.

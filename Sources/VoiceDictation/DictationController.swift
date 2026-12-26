@@ -18,6 +18,7 @@ final class DictationController {
     private var holds = HoldState()
     private let audio = AudioCapture()
     private let ducker = OutputDucker(control: CoreAudioOutputVolume(), store: UserDefaultsDuckMarkerStore())
+    private let echo = EchoReferenceRecorder()
     private var client: WhisperClient?
 
     /// Fan-out of status changes to every UI surface that reflects it: the
@@ -99,6 +100,8 @@ final class DictationController {
         status = .recording
         // After the status: lowering the call's playback must not delay "Recording...".
         pressed?.output(ducker.begin(exposure: audio.exposure))
+        // Music cancellation decides and starts on its own queue, next to the running mic.
+        echo.begin(enabled: config.cancelMusic) { [weak pressed] label in pressed?.echoReference(label) }
 
         // Observe the existing key-down request; never wait for it on release.
         Task { [client, weak pressed] in
@@ -126,7 +129,8 @@ final class DictationController {
     func endRecording(committed: Bool, reason: String, endedAt: Date = Date()) {
         let currentPreview = preview
         preview = nil
-        let (samples, stopped, changed, exposure) = audio.stop()
+        let (samples, stopped, changed, exposure, micStart) = audio.stop()
+        let reference = echo.end()
         if let restore = ducker.end() { holds.pressed?.output(restore) }
         let release = holds.release(committed: committed, reason: reason, samples: samples, endedAt: endedAt,
                                     engineStopped: stopped, configurationChanged: changed, exposure: exposure)
@@ -140,6 +144,7 @@ final class DictationController {
             transcribeTask = FinalTranscription.start(
                 preview: currentPreview, samples: samples, client: client, language: config.language,
                 trace: holds.processing,
+                echo: EchoReferenceInput(micStartNanos: micStart) { await reference.value },
                 status: { [weak self] in self?.apply(.progress($0)) },
                 insert: { [weak self] in self?.apply(.reply($0)) },
                 failure: { [weak self] error in
