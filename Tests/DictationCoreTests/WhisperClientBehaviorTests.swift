@@ -470,7 +470,8 @@ struct EchoServerRow: CustomTestStringConvertible, Sendable {
 }
 
 extension WhisperClientBehaviorTests {
-    static let micPCM: [Int16] = [8000, -8000, 4000, -4000]
+    // Quiet enough that the request normalization changes channel 0.
+    static let micPCM: [Int16] = [800, -800, 400, -400]
     static let referencePCM: [Int16] = [100, 200, 300, 400]
 
     @Test(arguments: EchoServerRow.rows)
@@ -486,6 +487,7 @@ extension WhisperClientBehaviorTests {
             status: { _ in }, insert: { pasted.append($0) }, failure: { _ in }
         ).value
         let wire = LevelNormalizer.whisper.normalize(Self.micPCM).samples
+        try #require(wire != Self.micPCM, "channel 0 must be the normalized request, not the raw capture")
         let mono = try WavEncoder.encode(samples: wire)
         let stereo = try WavEncoder.encode(channels: [wire, Self.referencePCM])
         let finals = StubURLProtocol.requests.filter { $0.url?.path == "/transcribe" }
